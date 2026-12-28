@@ -4,13 +4,13 @@ import { PhotoView, MODE_FRAME, MODE_CROP, MODE_MASK, MODE_DX, DX_MOVE, DX_ERASE
 import { withExif } from './exif.js';
 import { openCarousel, carouselSaved } from './carousel.js';
 
-export const VERSION = '1.0';
+export const VERSION = '1.1';
 /** La vista de PC (panel a la derecha) espera el visto bueno de César sobre la maqueta; mientras, PC usa el acomodo del celular. */
 const PC_LAYOUT = false;
 const $ = s => document.querySelector(s);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const clamp = (v, a, b) => v < a ? a : (v > b ? b : v);
-const parse = s => { const o = {}; for (const kv of s.split(';')) { const i = kv.indexOf('='); if (i > 0) o[kv.slice(0, i)] = Number(kv.slice(i + 1)); } return o; };
+const parse = s => { const o = {}; for (const kv of s.split(';')) { const i = kv.indexOf('='); if (i > 0) { const v = kv.slice(i + 1); o[kv.slice(0, i)] = /^-?[0-9.eE+-]+$/.test(v) ? Number(v) : v; } } return o; };
 const text = o => Object.entries(o).map(([k, v]) => k + '=' + (typeof v === 'boolean' ? (v ? 1 : 0) : v)).join(';');
 const store = { get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch (e) { } } };
 
@@ -43,16 +43,15 @@ const BLEND_NAMES = ['Normal', 'Trama', 'Multiplicar', 'Superponer', 'Luz suave'
 const TEXTURE_NAMES = ['Ninguna', 'Polvo', 'Rayones', 'Papel'];
 const STAR_NAMES = ['4 puntas', '6 puntas', '8 puntas'], FLARE_NAMES = ['Azul', 'Cálido'], MOTION_NAMES = ['Zoom', 'Dirección', 'Giro'];
 const LEAK_NAMES = ['Cálida', 'Roja', 'Ámbar', 'Magenta'], HAZE_NAMES = ['Humo blanco', 'Azul', 'Magenta', 'Ámbar'];
-const REEL_ASPECT = 6;
+const REEL_ASPECT = 6;   // 9:16: en vertical se ven las guías de la zona segura de Reels
 
 class Session {
-  constructor(info, file, reel) {
+  constructor(info, file) {
     Object.assign(this, info);
     this.file = file; this.name = file.name || 'foto.jpg';
     this.p = parse(info.params);
     this.defaults = parse(info.defaults);
-    this.reel = reel;
-    this.hasSubject = false; this.dxReady = false;
+    this.hasSubject = false; this.dxCount = 0; this.dxOrder = []; this.dxSrcs = [];
   }
   text() { return text(this.p); }
   geom() { const t = this.text(); if (t !== this._gk) { this._gk = t; this._g = G.frameGeom(t, this.pw, this.ph); this._c = G.canvasGeom(t, this.pw, this.ph); } }
@@ -150,9 +149,9 @@ class App {
     this.homeMode = m;
     document.querySelectorAll('#modeSeg button').forEach((b, i) => b.classList.toggle('on', i === m));
     $('#homeFile').multiple = m === 1;
-    $('#dropTitle').textContent = m === 1 ? 'Elige las fotos del carrusel' : (m === 2 ? 'Elige la foto del Reel' : 'Elige una foto');
+    $('#dropTitle').textContent = m === 1 ? 'Elige las fotos del carrusel' : 'Elige una foto';
     $('#dropNote').textContent = m === 1 ? 'Elígelas en el orden que quieres. Cada slide es 3:4 (1080 × 1440).'
-      : (m === 2 ? 'El recorte empieza en 9:16 vertical y se guarda a 1080 × 1920.' : 'De tu galería, la cámara o tus archivos. Tu foto se edita en tu equipo y no se sube a ningún lado.');
+      : 'De tu galería, la cámara o tus archivos. Tu foto se edita en tu equipo y no se sube a ningún lado.';
     $('#carPanel').hidden = m !== 1;
     const blank = m === 1 && document.querySelector('#carLayout button:nth-child(3)').classList.contains('on');
     $('#carBlank').hidden = !blank; $('#drop').hidden = blank;
@@ -162,7 +161,7 @@ class App {
   filesChosen(files) {
     if (!files.length) return;
     if (this.homeMode === 1) { openCarousel(this, files); return; }
-    this.openPhoto(files[0], this.homeMode === 2);
+    this.openPhoto(files[0]);
   }
 
   showHome() {
@@ -171,18 +170,14 @@ class App {
     this.setHomeMode(this.homeMode);
   }
 
-  async openPhoto(file, reel) {
+  async openPhoto(file) {
     $('#loadErr').hidden = true;
     this.busyNote('Abriendo la foto…');
     try {
       const screenLong = Math.max(screen.width, screen.height) * Math.min(3, devicePixelRatio || 1);
       const previewLong = Math.round(clamp(screenLong, 1440, 2048));
       const info = await call('open', { blob: file, previewLong });
-      this.session = new Session(info, file, reel);
-      if (reel) {
-        this.session.p.aspect = REEL_ASPECT; this.session.p.aspectLandscape = 0; this.session.fitCrop();
-        await call('pushUndo', { params: this.session.text() });
-      }
+      this.session = new Session(info, file);
     } catch (e) {
       this.busyNote(null);
       $('#loadErr').textContent = 'No pude abrir esa foto. Prueba con un JPG o una foto de tu galería.';
@@ -225,7 +220,7 @@ class App {
       }
     });
     const save = el('button', 'tool save saveBtn', 'GUARDAR'); save.addEventListener('click', () => this.save()); rail.appendChild(save);
-    $('#editFile').addEventListener('change', e => { const f = e.target.files[0]; e.target.value = ''; if (f) this.dxChosen(f); });
+    $('#editFile').addEventListener('change', e => { const f = e.target.files[0]; e.target.value = ''; if (f) this.dxChosen(f, this.dxAdding); });
     addEventListener('beforeunload', e => { if (this.session && this.dirty) { e.preventDefault(); e.returnValue = ''; } });
   }
 
@@ -262,9 +257,10 @@ class App {
     this.dialog('Rockr Studio by @rockrphoto', 'Versión web ' + VERSION + '. Edición cinemática sobre JPG, con el mismo motor que la app de Android.', [
       ['Abrir otra foto', false, () => this.confirmLeave(() => this.showHome())],
       ['Restablecer todo', false, async () => {
-        const s = this.session; s.p = Object.assign({}, s.defaults); s.p.aspectLandscape = s.pw > s.ph ? 1 : 0;
-        if (s.reel) { s.p.aspect = REEL_ASPECT; s.p.aspectLandscape = 0; s.fitCrop(); }
-        await call('clearSubject'); await call('removeDx'); s.hasSubject = false;
+        const s = this.session;
+        await call('clearSubject'); s.hasSubject = false;
+        for (let i = 0; i < 6 && s.dxCount > 0; i++) this.dxApply(await call('removeDx', { params: s.text() }));
+        s.p = Object.assign({}, s.defaults); s.p.aspectLandscape = s.pw > s.ph ? 1 : 0; s.dxSrcs = [];
         this.view.maskCanvas = null; this.committed(); this.buildPanel();
       }],
       ['Cerrar', true, null]
@@ -289,6 +285,7 @@ class App {
     const r = await call(which);
     this.session.p = parse(r.params);
     this.session.hasSubject = await call('hasSubject');
+    await this.refreshDx(); this.session.dxSrcs = await call('dxSrcs');
     this.updateUndo(r.canUndo, r.canRedo);
     this.refreshMask(); this.buildPanel(); this.requestRender(false);
   }
@@ -634,13 +631,6 @@ class App {
     const s = this.session, p = s.p;
     const a = this.adj('Enderezar', -45, 45, () => p.straighten, v => { p.straighten = v; });
     this.slider(this.row(), 'Enderezar', -45, 45, () => p.straighten, v => { p.straighten = v; }, { adjIndex: a, render: false, onChange: () => this.view.draw(), onCommit: () => this.committed() });
-    if (s.reel) {
-      const rr = this.row();
-      this.chip(rr, 'Reel 9:16', true, true, null);
-      this.chip(rr, '90°', false, false, () => { p.rot90 = (p.rot90 + 1) & 3; p.aspect = REEL_ASPECT; p.aspectLandscape = 0; s.fitCrop(); this.committed(); this.view.draw(); });
-      this.iconChip(rr, 'reset', false, false, () => { p.rot90 = 0; p.straighten = 0; p.aspect = REEL_ASPECT; p.aspectLandscape = 0; s.fitCrop(); this.committed(); this.buildPanel(); }, 'Restablecer recorte');
-      return;
-    }
     const r = this.row();
     this.iconChip(r, 'portrait', !p.aspectLandscape, false, () => { p.aspectLandscape = 0; s.fitCrop(); this.committed(); this.buildPanel(); }, 'Vertical');
     this.iconChip(r, 'landscape', !!p.aspectLandscape, false, () => { p.aspectLandscape = 1; s.fitCrop(); this.committed(); this.buildPanel(); }, 'Horizontal');
@@ -823,15 +813,50 @@ class App {
     }, 'Quitar FX');
   }
 
-  // Doble exposición ---------------------------------------------------
+  // Doble exposición (hasta 4 fotos encima de la base, como Android 2.7) -------------
+
+  dxApply(st) {
+    const s = this.session; if (!s || !st) return;
+    s.p = parse(st.params); s.dxOrder = st.order; s.dxCount = st.count;
+  }
+
+  async refreshDx() { const s = this.session; if (!s) return; this.dxApply(await call('dxInfo', { params: s.text() })); }
+
+  thumb(src, label, on, fn, cls) {
+    const b = el('button', 'dxThumb' + (on ? ' on' : '') + (cls ? ' ' + cls : '')); b.type = 'button';
+    const c = document.createElement('canvas'); c.width = 64; c.height = 64; b.appendChild(c); b.appendChild(el('span', null, label));
+    if (fn) b.addEventListener('click', fn); else b.disabled = true;
+    const draw = bmp => { const x = c.getContext('2d'), k = Math.max(64 / bmp.width, 64 / bmp.height); x.drawImage(bmp, (64 - bmp.width * k) / 2, (64 - bmp.height * k) / 2, bmp.width * k, bmp.height * k); };
+    this.thumbs = this.thumbs || new Map();
+    const have = this.thumbs.get(src);
+    if (have) draw(have); else call('dxThumb', { src }).then(bmp => { if (bmp) { this.thumbs.set(src, bmp); draw(bmp); } }).catch(() => { });
+    return b;
+  }
+
   buildDouble() {
     const s = this.session, p = s.p, v = this.view;
-    if (!p.dxOn || !s.dxReady) {
+    if (!p.dxOn || !s.dxCount) {
       const r = this.row();
-      this.chip(r, '＋ Elegir segunda foto', true, false, () => $('#editFile').click());
-      if (this.wide) this.note('Pon otra foto encima: muévela, escálala y gírala; borra o recupera partes con el pincel.');
+      this.chip(r, '＋ Elegir segunda foto', true, false, () => this.pickDx(true));
+      if (this.wide) this.note('Pon hasta 4 fotos encima: muévelas, escálalas y gíralas; borra o recupera partes con el pincel.');
       return;
     }
+    // capas: la base y las fotos encima, de abajo hacia arriba; la elegida es la que se edita
+    const lr = this.row('layers');
+    lr.appendChild(this.thumb(0, 'Base', false, null, 'base'));
+    const order = s.dxOrder || [-1], srcs = s.dxSrcs || [];
+    order.forEach((idx, i) => {
+      const src = idx < 0 ? srcs[0] : srcs[idx + 1];
+      lr.appendChild(this.thumb(src, 'Foto ' + (i + 2), idx < 0, idx < 0 ? null : async () => {
+        this.dxApply(await call('selectDx', { params: s.text(), k: idx })); v.dxTool = DX_MOVE; this.committed(); this.buildPanelDx();
+      }));
+    });
+    if (s.dxCount < 4) { const a = el('button', 'dxThumb add', '+\nFoto'); a.type = 'button'; a.addEventListener('click', () => this.pickDx(true)); lr.appendChild(a); }
+    if (order.length > 1) {
+      this.chip(lr, '↓', false, false, async () => { const st = await call('moveDx', { params: s.text(), dir: -1 }); if (st.params !== s.text()) { this.dxApply(st); this.committed(); this.buildPanelDx(); } });
+      this.chip(lr, '↑', false, false, async () => { const st = await call('moveDx', { params: s.text(), dir: 1 }); if (st.params !== s.text()) { this.dxApply(st); this.committed(); this.buildPanelDx(); } });
+    }
+    this.chip(lr, '✕', false, false, async () => { this.dxApply(await call('removeDx', { params: s.text() })); this.committed(); this.buildPanelDx(); });
     const a = this.adj('Opacidad', 0, 100, () => p.dxOpacity, val => { p.dxOpacity = val; });
     this.adjIdx[6] = 0;
     this.slider(this.row(), 'Opacidad', 0, 100, () => p.dxOpacity, val => { p.dxOpacity = val; }, { adjIndex: a, def: 70 });
@@ -850,26 +875,29 @@ class App {
       this.slider(r3, 'Tamaño', 5, 400, () => Math.round(p.dxScale * 100), val => { p.dxScale = val / 100; }, { half: true, def: 100 });
       this.slider(r3, 'Giro', -180, 180, () => Math.round(p.dxAngle), val => { p.dxAngle = val; }, { half: true });
     }
-    const r4 = this.wide ? this.row() : r3;
-    this.chip(r4, 'Cambiar', false, false, () => $('#editFile').click());
-    this.chip(r4, 'Quitar', false, false, async () => { await call('removeDx'); p.dxOn = 0; this.committed(); this.buildPanel(); });
+    this.chip(this.wide ? this.row() : r3, 'Cambiar', false, false, () => this.pickDx(false));
     for (let row = 0; row < 2; row++) {
       const fr = this.rowFit();
       for (let i = row * 4; i < row * 4 + 4; i++) this.chip(fr, BLEND_NAMES[i], p.dxBlend === i, true, () => { p.dxBlend = i; this.committed(); this.buildPanel(); });
     }
-    if (this.wide) this.note(v.dxTool === DX_MOVE ? 'Arrastra la segunda foto para moverla; con dos dedos (o los deslizadores) la escalas y la giras.' : 'Pinta sobre la foto para borrar o recuperar la segunda foto.');
+    if (this.wide) this.note(v.dxTool === DX_MOVE ? 'Arrastra la foto elegida para moverla; con dos dedos (o los deslizadores) la escalas y la giras.' : 'Pinta sobre la foto para borrar o recuperar partes de la foto elegida.');
   }
 
-  async dxChosen(file) {
+  /** Vuelve a armar Doble con la lista de fotos al día. */
+  async buildPanelDx() { const s = this.session; if (!s) return; s.dxSrcs = await call('dxSrcs'); if (this.tab === 6) this.buildPanel(); }
+
+  pickDx(add) {
+    if (add && this.session && this.session.dxCount >= 4) { this.toast('Ya tienes 4 fotos encima de la base'); return; }
+    this.dxAdding = add; $('#editFile').click();
+  }
+
+  async dxChosen(file, add = this.dxAdding) {
     const s = this.session;
-    this.busyNote('Abriendo la segunda foto…');
+    this.busyNote('Abriendo la foto…');
     try {
-      const d = await call('setDx', { blob: file });
-      const sc = Math.max(s.pw / d.w, s.ph / d.h);
-      Object.assign(s.p, { dxOn: 1, dxScale: sc * d.w / s.pw, dxCx: 0.5, dxCy: 0.5, dxAngle: 0 });
-      s.dxReady = true;
+      this.dxApply(await call('setDx', { blob: file, add: !!add }));
       this.view.dxTool = DX_MOVE;
-      this.committed(); this.buildPanel();
+      this.committed(); await this.buildPanelDx();
     } catch (e) { this.toast('No pude abrir esa foto.'); }
     this.busyNote(null);
   }
@@ -884,7 +912,7 @@ class App {
     $('#saveBar').style.width = '0%'; $('#saveDone').hidden = true; $('#saveBarBox').hidden = false; $('#saveClose').hidden = true;
     d.hidden = false;
     try {
-      const r = await call('exportJpg', { params: s.text(), reel: s.reel }, [], (pct, what) => { $('#saveBar').style.width = pct + '%'; $('#saveStatus').textContent = what + '…'; });
+      const r = await call('exportJpg', { params: s.text() }, [], (pct, what) => { $('#saveBar').style.width = pct + '%'; $('#saveStatus').textContent = what + '…'; });
       const blob = await withExif(s.file, r.blob);
       const name = s.name.replace(/\.[^.]+$/, '').replace(/[\\/:*?"<>|]/g, '_') + '_rockr.jpg';
       LastEdit.save(s.p);

@@ -8,6 +8,7 @@ public final class Pipeline {
 
     public interface Rows { void run(int y0, int y1); }
 
+    /** En la web no hay hilos: todo corre en uno (el Web Worker). */
     public static void parallel(int rows, final Rows job) { job.run(0, rows); }
 
     /** Mezcla con la doble exposición (para calcular los mapas auxiliares). */

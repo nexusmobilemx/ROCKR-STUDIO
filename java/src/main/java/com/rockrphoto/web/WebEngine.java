@@ -35,15 +35,23 @@ public final class WebEngine {
     private static int[] base, baseDraft;
     private static Params params = new Params();
     private static Mask subject, dxMask;
-    private static int[] dxLayer, dxLayerDraft;     // segunda foto ya colocada (alfa = dónde cubre)
-    private static int dxSerial;                    // cambia cuando cambia la segunda foto o su colocación
+    /** Doble exposición, como Session 2.7: la capa que se edita (campos dx* de Params) es dxSrc con dxMask;
+     *  las otras van en more, alineadas con params.dxMore. src = número de la foto en el trabajador. */
+    private static int dxSrc = -1;
+    private static final class Src { final int id; final Mask mask; Src(int id, Mask mask) { this.id = id; this.mask = mask; } }
+    private static final ArrayList<Src> more = new ArrayList<>();
+    static final int MAX_DX = 4;
+    /** Píxeles de cada foto ya colocada sobre la vista previa y la rápida, con la clave de su colocación. */
+    private static final java.util.HashMap<Integer, int[][]> dxPx = new java.util.HashMap<>();
+    private static final java.util.HashMap<Integer, String> dxPxKey = new java.util.HashMap<>();
+    private static int dxSerial;
     private static Aux aux; private static String auxKey = "";
     private static SegNet net;
     private static Engine.Prep exportQ; private static Mask exportSubj;
 
     private static final class State {
-        final String p; final Mask s; final Mask d; final int dxSer;
-        State(String p, Mask s, Mask d, int dxSer) { this.p = p; this.s = s; this.d = d; this.dxSer = dxSer; }
+        final String p; final Mask s; final Mask d; final int src; final ArrayList<Src> more;
+        State(String p, Mask s, Mask d, int src, ArrayList<Src> more) { this.p = p; this.s = s; this.d = d; this.src = src; this.more = new ArrayList<>(more); }
     }
     private static final ArrayList<State> undo = new ArrayList<>();
     private static int undoPos = -1;
@@ -58,7 +66,7 @@ public final class WebEngine {
         baseDraft = Aux.downscale(base, pw, ph, dw, dh);
         params = new Params();
         params.aspectLandscape = pw > ph;
-        subject = null; dxMask = null; dxLayer = null; dxLayerDraft = null; dxSerial++;
+        subject = null; dxMask = null; dxSrc = -1; more.clear(); dxPx.clear(); dxPxKey.clear(); dxSerial++;
         aux = null; auxKey = "";
         undo.clear(); undoPos = -1;
         pushUndo();
@@ -81,7 +89,7 @@ public final class WebEngine {
 
     @JSExport
     public static void pushUndo() {
-        State s = new State(ParamsText.text(params), subject, dxMask, dxSerial);
+        State s = new State(ParamsText.text(params), subject, dxMask, dxSrc, more);
         while (undo.size() > undoPos + 1) undo.remove(undo.size() - 1);
         undo.add(s);
         if (undo.size() > 40) undo.remove(0);
@@ -102,22 +110,148 @@ public final class WebEngine {
     @JSExport public static int dxSerial() { return dxSerial; }
 
     private static void restore(State s) {
-        setParams(s.p); subject = s.s; dxMask = s.d;
+        setParams(s.p); subject = s.s; dxMask = s.d; dxSrc = s.src;
+        more.clear(); more.addAll(s.more);
         auxKey = "";
     }
 
-    // ------------------------------------------------------------------ segunda foto
+    // ------------------------------------------------------------------ doble exposición (varias fotos)
 
-    /** La página dibuja la segunda foto colocada sobre un lienzo del tamaño de la vista previa (y de la rápida). */
+    /** El trabajador dibuja la foto src ya colocada sobre la vista previa (full) y la rápida (draft). */
     @JSExport
-    public static void setDxLayers(@JSByRef int[] full, @JSByRef int[] draft) {
-        dxLayer = full == null || full.length == 0 ? null : full.clone();
-        dxLayerDraft = draft == null || draft.length == 0 ? null : draft.clone();
+    public static void setDxPixels(int src, String key, @JSByRef int[] full, @JSByRef int[] draft) {
+        dxPx.put(src, new int[][]{full.clone(), draft.clone()});
+        dxPxKey.put(src, key);
         auxKey = "";
     }
 
     @JSExport
-    public static void removeDx() { dxLayer = null; dxLayerDraft = null; dxMask = null; params.dxOn = false; auxKey = ""; }
+    public static String dxPixelsKey(int src) { String k = dxPxKey.get(src); return k == null ? "" : k; }
+
+    /** Fotos de las capas: [la que se edita (-1 si no hay), las otras en el orden de params.dxMore]. */
+    @JSExport
+    @JSByRef
+    public static int[] dxSrcList() {
+        int[] o = new int[1 + more.size()];
+        o[0] = params.dxOn ? dxSrc : -1;
+        for (int k = 0; k < more.size(); k++) o[k + 1] = more.get(k).id;
+        return o;
+    }
+
+    /** Cuántas capas hay encima de la base. */
+    @JSExport
+    public static int dxCount() { return (params.dxOn && dxSrc >= 0 ? 1 : 0) + more.size(); }
+
+    private static int maxDxZ() {
+        int z = params.dxOn && dxSrc >= 0 ? params.dxZ : -1;
+        for (Params.Dx d : params.dxMore) z = Math.max(z, d.z);
+        return z;
+    }
+
+    /** Cambia la foto de la capa que se edita (se acomoda llenando la base). bw×bh = tamaño de la foto. */
+    @JSExport
+    public static void setDx(int src, int bw, int bh) {
+        boolean had = params.dxOn && dxSrc >= 0;
+        dxSrc = src; dxMask = null;
+        params.dxOn = true;
+        float s = Math.max(pw / (float) bw, ph / (float) bh);
+        params.dxScale = s * bw / pw;
+        params.dxCx = 0.5f; params.dxCy = 0.5f; params.dxAngle = 0;
+        if (!had) params.dxZ = maxDxZ() + 1;
+        auxKey = "";
+    }
+
+    /** Agrega una capa encima de todas; la nueva es la que se edita. */
+    @JSExport
+    public static void addDx(int src, int bw, int bh) {
+        if (params.dxOn && dxSrc >= 0) {
+            params.dxMore.add(params.primaryDx());
+            more.add(new Src(dxSrc, dxMask));
+            dxSrc = -1; dxMask = null; params.dxOn = false;
+        }
+        params.dxBlend = 1; params.dxOpacity = 70; params.dxInside = false;
+        params.dxZ = maxDxZ() + 1;
+        setDx(src, bw, bh);
+    }
+
+    /** La capa k de las otras pasa a ser la que se edita. */
+    @JSExport
+    public static void selectDx(int k) {
+        if (k < 0 || k >= more.size()) return;
+        Params.Dx other = params.dxMore.get(k);
+        Src os = more.get(k);
+        params.dxMore.set(k, params.primaryDx());
+        more.set(k, new Src(dxSrc, dxMask));
+        params.setPrimaryDx(other);
+        dxSrc = os.id; dxMask = os.mask;
+        auxKey = "";
+    }
+
+    /** Quita la capa que se edita; la de más arriba que quede pasa a editarse. */
+    @JSExport
+    public static void removeDx() {
+        dxSrc = -1; dxMask = null; params.dxOn = false;
+        if (!more.isEmpty()) {
+            int best = 0;
+            for (int k = 1; k < params.dxMore.size(); k++) if (params.dxMore.get(k).z > params.dxMore.get(best).z) best = k;
+            Params.Dx d = params.dxMore.remove(best);
+            Src sr = more.remove(best);
+            params.setPrimaryDx(d);
+            dxSrc = sr.id; dxMask = sr.mask;
+        }
+        auxKey = "";
+    }
+
+    /** Sube (1) o baja (-1) la capa que se edita un lugar. */
+    @JSExport
+    public static boolean moveDx(int dir) {
+        int me = params.dxZ, swap = -1, sz = 0;
+        for (int k = 0; k < params.dxMore.size(); k++) {
+            int z = params.dxMore.get(k).z;
+            if (dir > 0 ? z > me : z < me) {
+                if (swap < 0 || (dir > 0 ? z < sz : z > sz)) { swap = k; sz = z; }
+            }
+        }
+        if (swap < 0) return false;
+        params.dxMore.get(swap).z = me;
+        params.dxZ = sz;
+        auxKey = "";
+        return true;
+    }
+
+    /** Capas de abajo hacia arriba: -1 = la que se edita, k = params.dxMore[k]. */
+    @JSExport
+    @JSByRef
+    public static int[] dxOrder() {
+        ArrayList<int[]> l = new ArrayList<>();
+        if (params.dxOn && dxSrc >= 0) l.add(new int[]{-1, params.dxZ});
+        for (int k = 0; k < params.dxMore.size() && k < more.size(); k++) l.add(new int[]{k, params.dxMore.get(k).z});
+        sortZ(l);
+        int[] o = new int[l.size()];
+        for (int i = 0; i < o.length; i++) o[i] = l.get(i)[0];
+        return o;
+    }
+
+    private static void sortZ(ArrayList<int[]> l) {
+        for (int i = 1; i < l.size(); i++) for (int j = i; j > 0 && l.get(j - 1)[1] > l.get(j)[1]; j--) { int[] t = l.get(j); l.set(j, l.get(j - 1)); l.set(j - 1, t); }
+    }
+
+    private static final class Layer {
+        final Params.Dx d; final int src; final Mask mask;
+        Layer(Params.Dx d, int src, Mask mask) { this.d = d; this.src = src; this.mask = mask; }
+    }
+
+    /** Las capas encendidas, de abajo hacia arriba (como Session.dxLayers). */
+    private static ArrayList<Layer> layers(Params p) {
+        ArrayList<Layer> l = new ArrayList<>();
+        if (p.dxOn && dxSrc >= 0) l.add(new Layer(p.primaryDx(), dxSrc, dxMask));
+        for (int k = 0; k < p.dxMore.size() && k < more.size(); k++) {
+            Params.Dx d = p.dxMore.get(k);
+            if (d.on) l.add(new Layer(d, more.get(k).id, more.get(k).mask));
+        }
+        for (int i = 1; i < l.size(); i++) for (int j = i; j > 0 && l.get(j - 1).d.z > l.get(j).d.z; j--) { Layer t = l.get(j); l.set(j, l.get(j - 1)); l.set(j - 1, t); }
+        return l;
+    }
 
     // ------------------------------------------------------------------ máscaras
 
@@ -126,6 +260,7 @@ public final class WebEngine {
     public static void beginStroke(int which) {
         if (which == 0) subject = subject == null ? new Mask(pw, ph) : subject.copy();
         else dxMask = dxMask == null ? Mask.filled(pw, ph, 255) : dxMask.copy();
+        if (which != 0 && dxMask == null) return;
         strokeBase = (which == 0 ? subject : dxMask).a.clone();
         auxKey = "";
     }
@@ -216,21 +351,28 @@ public final class WebEngine {
         int w = draft ? dw : pw, h = draft ? dh : ph;
         int[] src = draft ? baseDraft : base;
         Engine.Prep q = Engine.prepare(p);
-        int[] dx = p.dxOn ? (draft ? dxLayerDraft : dxLayer) : null;
+        // doble exposición: todas las capas se mezclan primero sobre la base (Session 2.7)
+        StringBuilder sig = new StringBuilder();
+        int[] comp = src;
+        for (Layer e : layers(p)) {
+            int[][] px = dxPx.get(e.src);
+            if (px == null) continue;
+            Params.Dx d = e.d;
+            comp = Pipeline.composite(Engine.forDx(d.blend, d.opacity / 100f, d.inside), comp, px[draft ? 1 : 0], w, h, e.mask, subj);
+            sig.append(e.src).append(':').append(dxPxKey.get(e.src)).append(':').append(d.blend).append(':').append(d.opacity)
+                .append(':').append(d.inside).append(':').append(System.identityHashCode(e.mask)).append(';');
+        }
         float blur = Math.max(p.subject.blur, p.background.blur);
-        String ak = dxSerial + ":" + p.dxCx + ":" + p.dxCy + ":" + p.dxScale + ":" + p.dxAngle
-            + "|" + (dx != null) + "|" + (blur > 0) + "|" + System.identityHashCode(dxMask)
-            + "|" + System.identityHashCode(subj) + "|" + p.dxBlend + "|" + p.dxOpacity + "|" + p.dxInside
+        String ak = sig + "|" + (blur > 0) + "|" + System.identityHashCode(subj)
             + "|fx" + (p.glow > 0 ? p.glowSize : -1) + ":" + (p.halation > 0) + ":" + (p.stars > 0) + ":" + (p.motion > 0)
             + "|" + w;
         Aux a = aux;
         if (!ak.equals(auxKey) || a == null) {
-            int[] comp = Pipeline.composite(q, src, dx, w, h, dxMask, subj);
             a = Aux.build(comp, w, h, true, blur > 0 ? 1 : 0);
             if (p.usesFx()) Fx.buildMaps(a, comp, w, h, p);
             aux = a; auxKey = draft ? "" : ak;
         }
-        return Pipeline.stage1(q, src, dx, w, h, dxMask, subj, a);
+        return Pipeline.stage1(q, comp, null, w, h, null, subj, a);
     }
 
     /** ¿Hace falta el paso de cuadro (aberración, enfoque, viñeta, grano, textura, barras, destello, fugas, neblina)? */
@@ -277,15 +419,36 @@ public final class WebEngine {
             exportQ.fSubj = exportSubj; exportQ.fInv = Geometry.invert(Geometry.frameTransform(W, H, p)); exportQ.fPw = W; exportQ.fPh = H;
         }
         if (aux == null || !auxKey.endsWith("|" + pw)) stage1(false);   // los mapas se sacan de la vista previa, como en Android
+        exportLayers = layers(p);
+    }
+
+    private static ArrayList<Layer> exportLayers = new ArrayList<>();
+
+    @JSExport public static int exportLayerCount() { return exportLayers.size(); }
+    @JSExport public static int exportLayerSrc(int i) { return exportLayers.get(i).src; }
+
+    /** Colocación de la capa i: {cx, cy, escala, giro}. */
+    @JSExport
+    @JSByRef
+    public static float[] exportLayerGeom(int i) {
+        Params.Dx d = exportLayers.get(i).d;
+        return new float[]{d.cx, d.cy, d.scale, d.angle};
+    }
+
+    /** Mezcla la capa i sobre una franja de la foto completa (filas y0..y0+rows de H). */
+    @JSExport
+    @JSByRef
+    public static int[] exportComposite(int i, @JSByRef int[] basePx, @JSByRef int[] dxBand, int W, int rows, int y0, int H) {
+        Layer e = exportLayers.get(i);
+        return Engine.compositeBand(Engine.forDx(e.d.blend, e.d.opacity / 100f, e.d.inside), basePx, dxBand, W, rows, y0, W, H, e.mask, exportSubj);
     }
 
     /** Una franja de la etapa 1: raw tiene rowsIn filas (con m0/m1 filas de margen) desde la fila from. */
     @JSExport
     @JSByRef
-    public static int[] exportBand(@JSByRef int[] raw, @JSByRef int[] dx, int W, int rowsIn, int m0, int m1, int from, int H) {
+    public static int[] exportBand(@JSByRef int[] raw, int W, int rowsIn, int m0, int m1, int from, int H) {
         int[] out = new int[(rowsIn - m0 - m1) * W];
-        int[] d = dx == null || dx.length == 0 ? null : dx;
-        Pipeline.band(exportQ, raw, d, W, rowsIn, m0, m1, from, W, H, dxMask, exportSubj, aux, out);
+        Pipeline.band(exportQ, raw, null, W, rowsIn, m0, m1, from, W, H, null, exportSubj, aux, out);
         return out;
     }
 

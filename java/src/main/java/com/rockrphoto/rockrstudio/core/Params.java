@@ -55,6 +55,39 @@ public final class Params {
     public float dxCx = 0.5f, dxCy = 0.5f;   // centro, normalizado a la foto base
     public float dxScale = 1f;               // ancho de la segunda foto / ancho de la base
     public float dxAngle = 0;                // grados
+    /** Orden de la capa de doble exposición que se está editando (las capas se mezclan de menor a mayor). */
+    public int dxZ = 0;
+    /** Las otras capas de doble exposición (hasta 3 más). La que se edita siempre es la de los campos dx*. */
+    public final java.util.ArrayList<Dx> dxMore = new java.util.ArrayList<>();
+
+    public static final class Dx {
+        public boolean on = true;
+        public int blend = 1;
+        public float opacity = 70;
+        public boolean inside;
+        public float cx = 0.5f, cy = 0.5f, scale = 1f, angle;
+        public int z;
+        public Dx copy() {
+            Dx d = new Dx();
+            d.on = on; d.blend = blend; d.opacity = opacity; d.inside = inside;
+            d.cx = cx; d.cy = cy; d.scale = scale; d.angle = angle; d.z = z;
+            return d;
+        }
+    }
+
+    /** La capa que se edita, como Dx. */
+    public Dx primaryDx() {
+        Dx d = new Dx();
+        d.on = dxOn; d.blend = dxBlend; d.opacity = dxOpacity; d.inside = dxInside;
+        d.cx = dxCx; d.cy = dxCy; d.scale = dxScale; d.angle = dxAngle; d.z = dxZ;
+        return d;
+    }
+
+    /** Pone d como la capa que se edita. */
+    public void setPrimaryDx(Dx d) {
+        dxOn = d.on; dxBlend = d.blend; dxOpacity = d.opacity; dxInside = d.inside;
+        dxCx = d.cx; dxCy = d.cy; dxScale = d.scale; dxAngle = d.angle; dxZ = d.z;
+    }
 
     // FX de concierto
     public float glow, glowSize = 50;        // resplandor de las luces
@@ -125,7 +158,8 @@ public final class Params {
         p.cropL = cropL; p.cropT = cropT; p.cropR = cropR; p.cropB = cropB;
         p.subject.copyFrom(subject); p.background.copyFrom(background);
         p.dxOn = dxOn; p.dxBlend = dxBlend; p.dxOpacity = dxOpacity; p.dxInside = dxInside;
-        p.dxCx = dxCx; p.dxCy = dxCy; p.dxScale = dxScale; p.dxAngle = dxAngle;
+        p.dxCx = dxCx; p.dxCy = dxCy; p.dxScale = dxScale; p.dxAngle = dxAngle; p.dxZ = dxZ;
+        for (Dx d : dxMore) p.dxMore.add(d.copy());
         p.copyFxFrom(this);
         return p;
     }

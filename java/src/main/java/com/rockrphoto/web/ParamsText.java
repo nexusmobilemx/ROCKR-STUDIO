@@ -74,6 +74,8 @@ final class ParamsText {
             case "dxCy": p.dxCy = Float.parseFloat(v); break;
             case "dxScale": p.dxScale = Float.parseFloat(v); break;
             case "dxAngle": p.dxAngle = Float.parseFloat(v); break;
+            case "dxZ": p.dxZ = Integer.parseInt(v); break;
+            case "dxMore": more(p, v); break;
             case "glow": p.glow = Float.parseFloat(v); break;
             case "glowSize": p.glowSize = Float.parseFloat(v); break;
             case "halation": p.halation = Float.parseFloat(v); break;
@@ -167,6 +169,17 @@ final class ParamsText {
         b.append("dxCy=").append(p.dxCy).append(';');
         b.append("dxScale=").append(p.dxScale).append(';');
         b.append("dxAngle=").append(p.dxAngle).append(';');
+        b.append("dxZ=").append(p.dxZ).append(';');
+        if (!p.dxMore.isEmpty()) {
+            b.append("dxMore=");
+            for (int i = 0; i < p.dxMore.size(); i++) {
+                Params.Dx d = p.dxMore.get(i);
+                if (i > 0) b.append('|');
+                b.append(d.on ? 1 : 0).append(',').append(d.blend).append(',').append(d.opacity).append(',').append(d.inside ? 1 : 0)
+                    .append(',').append(d.cx).append(',').append(d.cy).append(',').append(d.scale).append(',').append(d.angle).append(',').append(d.z);
+            }
+            b.append(';');
+        }
         b.append("glow=").append(p.glow).append(';');
         b.append("glowSize=").append(p.glowSize).append(';');
         b.append("halation=").append(p.halation).append(';');
@@ -200,5 +213,26 @@ final class ParamsText {
         b.append("background.temperature=").append(p.background.temperature).append(';');
         b.append("background.blur=").append(p.background.blur).append(';');
         return b.toString();
+    }
+
+    /** Las otras capas de doble exposición: "on,fusión,opacidad,dentro,cx,cy,escala,giro,z|…" */
+    static void more(Params p, String v) {
+        p.dxMore.clear();
+        int i = 0, n = v.length();
+        while (i < n) {
+            int e = v.indexOf('|', i); if (e < 0) e = n;
+            String[] f = new String[9]; int k = 0, st = i;
+            for (int j = i; j <= e && k < 9; j++) if (j == e || v.charAt(j) == ',') { f[k++] = v.substring(st, j); st = j + 1; }
+            if (k == 9) {
+                try {
+                    Params.Dx d = new Params.Dx();
+                    d.on = "1".equals(f[0]); d.blend = Integer.parseInt(f[1]); d.opacity = Float.parseFloat(f[2]); d.inside = "1".equals(f[3]);
+                    d.cx = Float.parseFloat(f[4]); d.cy = Float.parseFloat(f[5]); d.scale = Float.parseFloat(f[6]); d.angle = Float.parseFloat(f[7]);
+                    d.z = Integer.parseInt(f[8]);
+                    p.dxMore.add(d);
+                } catch (RuntimeException ignored) { }
+            }
+            i = e + 1;
+        }
     }
 }

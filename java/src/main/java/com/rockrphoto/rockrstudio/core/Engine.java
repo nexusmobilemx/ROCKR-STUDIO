@@ -34,6 +34,13 @@ public final class Engine {
     }
 
     /** Valores ya combinados (manual + look) y tablas listas para usar por píxel. */
+    /** Lo que necesita la mezcla de una capa de doble exposición. opacity01: 0..1. */
+    public static Prep forDx(int blend, float opacity01, boolean inside) {
+        Prep q = new Prep();
+        q.dxBlend = blend; q.dxOpacity = clamp01(opacity01); q.dxInside = inside;
+        return q;
+    }
+
     public static final class Prep {
         final float[] curve = new float[1025];
         float temp, tint, sat, vib, clarity, sharpen, noise, vignette, grain, grainN, rough;

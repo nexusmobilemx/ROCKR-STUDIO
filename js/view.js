@@ -196,7 +196,7 @@ export class PhotoView {
       x.strokeStyle = MAG; x.lineWidth = 2; x.setLineDash([5, 4]);
       x.beginPath(); x.arc(this.cursor[0], this.cursor[1], this.brushRadius, 0, 7); x.stroke(); x.setLineDash([]);
     }
-    if (this.s.reel && (this.mode === MODE_FRAME || this.mode === MODE_CROP) && !this.compare && !this.holdOriginal) this.drawReelGuides();
+    if (this.s.p.aspect === 6 && !this.s.p.aspectLandscape && !this.compare && !this.holdOriginal) this.drawReelGuides();
     if (this.mode === MODE_FRAME && this.vigEdit && !this.compare) this.drawVig();
     if (this.pointPick && !this.compare && (this.mode === MODE_FRAME || (this.tapAnyMode && this.mode !== MODE_CROP))) this.drawPoint();
     if (this.gesture === G_PICK) this.drawPickList();
@@ -288,20 +288,35 @@ export class PhotoView {
     }
   }
 
+  /**
+   * Recorte 9:16 vertical: zona segura de Reels de Instagram (solo en pantalla), como Android 2.7. En un cuadro de
+   * 1080 × 1920 la app tapa arriba 270 px, abajo 420 px y la columna de botones de la derecha (140 px). En Sujeto y
+   * Doble, que muestran la foto completa, además se oscurece lo que queda fuera del recorte y el cuadro va en verde.
+   */
   drawReelGuides() {
-    const zf = this.zf();
-    let [cw, ch] = this.contentSize(), x0 = 0, y0 = 0;
-    if (this.mode === MODE_CROP) { const p = this.s.p; x0 = p.cropL * cw; y0 = p.cropT * ch; cw = (p.cropR - p.cropL) * cw; ch = (p.cropB - p.cropT) * ch; }
-    const top = ch * 270 / 1920, bottom = ch * 420 / 1920, right = cw * 140 / 1080;
-    const R = (ax, ay, bx, by) => { const [a, b] = ap(zf, ax, ay), [c, d] = ap(zf, bx, by); return [a, b, c - a, d - b]; };
-    const x = this.x;
+    const s = this.s, p = s.p, [W, H] = s.frameSize();
+    let m;                                            // cuadro final → contenido lógico
+    if (this.mode === MODE_FRAME) m = [1, 0, 0, 1, 0, 0];
+    else if (this.mode === MODE_CROP) { const [cw, ch] = s.rotatedSize(); m = [1, 0, 0, 1, p.cropL * cw, p.cropT * ch]; }
+    else m = inv(s.frameMatrix());
+    m = mul(this.zf(), m);
+    const x = this.x, poly = (l, t, r, b) => { const q = [ap(m, l, t), ap(m, r, t), ap(m, r, b), ap(m, l, b)]; x.beginPath(); x.moveTo(...q[0]); for (let i = 1; i < 4; i++) x.lineTo(...q[i]); x.closePath(); };
+    if (this.mode === MODE_MASK || this.mode === MODE_DX) {
+      x.save(); x.beginPath(); x.rect(0, 0, this.W, this.H);
+      const q = [ap(m, 0, 0), ap(m, W, 0), ap(m, W, H), ap(m, 0, H)]; x.moveTo(...q[0]); for (let i = 1; i < 4; i++) x.lineTo(...q[i]); x.closePath();
+      x.fillStyle = 'rgba(0,0,0,.6)'; x.fill('evenodd'); x.restore();
+      poly(0, 0, W, H); x.strokeStyle = GREEN; x.lineWidth = 1.6; x.stroke();
+    }
+    const top = H * 270 / 1920, bottom = H * 420 / 1920, right = W * 140 / 1080;
     x.fillStyle = 'rgba(0,0,0,.25)';
-    for (const q of [R(x0, y0, x0 + cw, y0 + top), R(x0, y0 + ch - bottom, x0 + cw, y0 + ch), R(x0 + cw - right, y0 + ch * 0.45, x0 + cw, y0 + ch - bottom)]) x.fillRect(...q);
-    const safe = R(x0 + cw * 0.04, y0 + top, x0 + cw - right, y0 + ch - bottom);
-    x.strokeStyle = 'rgba(255,255,255,.67)'; x.lineWidth = 1.2; x.setLineDash([5, 4]); x.strokeRect(...safe); x.setLineDash([]);
+    poly(0, 0, W, top); x.fill(); poly(0, H - bottom, W, H); x.fill(); poly(W - right, H * 0.45, W, H - bottom); x.fill();
+    poly(W * 0.04, top, W - right, H - bottom);
+    x.strokeStyle = 'rgba(255,255,255,.67)'; x.lineWidth = 1.2; x.setLineDash([5, 4]); x.stroke(); x.setLineDash([]);
+    const lp = ap(m, W * 0.04, top);
     x.font = '700 10px Inter, system-ui, sans-serif'; x.fillStyle = 'rgba(255,255,255,.8)'; x.textAlign = 'left'; x.textBaseline = 'alphabetic';
-    x.fillText('ZONA SEGURA REEL', safe[0] + 6, safe[1] + 14);
+    x.fillText('ZONA SEGURA REEL', lp[0] + 6, lp[1] + 14);
   }
+
 
   // Viñeta: punto verde = centro, blancos = abrir o cerrar, magenta = girar
   vigScreen() {

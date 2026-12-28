@@ -14,12 +14,12 @@ Funciona en iPhone (Safari), Android (Chrome) y PC (Chrome, Edge, Safari). Tu fo
 Después de abrirla una vez funciona sin internet. La IA para seleccionar al músico (6 MB) se baja la primera vez que la usas.
 
 ## Qué tiene
-- **Editar foto:** Looks (con intensidad; Naranja oscuro con tono y amplitud) y *↺ Edición anterior*; Luz con AUTO; Color; Efectos (claridad, nitidez, enfoque de paso alto, ruido, viñeta con sus puntos sobre la foto, mate, grano, texturas y barras de cine); Recorte (8 proporciones, vertical u horizontal, enderezar, 90°); Sujeto (toca al músico y la IA lo recorta; pincel, suavizar, borde, sujeto y fondo por separado); Doble exposición (8 fusiones, pincel, dentro del sujeto); FX (glow, halación, destellos, destello anamórfico, movimiento, RGB, fugas de luz, neblina, cada uno con "Sujeto sin FX").
+- **Editar foto:** Looks (con intensidad; Naranja oscuro con tono y amplitud) y *↺ Edición anterior*; Luz con AUTO; Color; Efectos (claridad, nitidez, enfoque de paso alto, ruido, viñeta con sus puntos sobre la foto, mate, grano, texturas y barras de cine); Recorte (8 proporciones, vertical u horizontal, enderezar, 90°); Sujeto (toca al músico y la IA lo recorta; pincel, suavizar, borde, sujeto y fondo por separado); Doble exposición con hasta 4 fotos encima de la base, cada una con su fusión, opacidad, posición, pincel y "Dentro del sujeto"; ↓ ↑ cambian su orden; FX (glow, halación, destellos, destello anamórfico, movimiento, RGB, fugas de luz, neblina, cada uno con "Sujeto sin FX").
 - **Deslizando sobre la foto**, como en la app: ↕ eliges el ajuste y ↔ cambias su valor. En PC funciona igual con el mouse; la rueda acerca y la barra espaciadora muestra la original.
 - **Comparar** antes/después, mantener presionado para ver la original, deshacer y rehacer (Ctrl+Z / Ctrl+Y), guardar (Ctrl+S).
 - **Guardar copia:** JPG a tamaño original (hasta 16 MP, el límite del navegador en iPhone), calidad 95, con los datos de la cámara. Se comparte directo (en iPhone: Compartir → Guardar imagen) o se descarga.
 - **Carrusel 3:4 para Instagram:** lienzo continuo de 1 a 20 slides de 1080 × 1440; Una por slide, Panorama o En blanco; mover, escalar y girar con imán; zonas *Ocupa 1 · 2 · 3 · Libre*; Llenar, Encajar, Recortar, Fusión con pincel, Capas, candado, Duplicar; Look, Ajustes por foto o de todo el carrusel, Fondo y FX en todo el lienzo; Vista IG; guarda todos los slides en orden. El carrusel queda guardado en el navegador para retomarlo.
-- **Reel:** foto a 9:16 vertical con las guías de la zona segura, guardada a 1080 × 1920.
+- **Zona segura de Reels:** en Editar foto, con el recorte 9:16 vertical se ven las guías de Instagram en todas las herramientas (en Sujeto y Doble, además, se oscurece lo que queda fuera del recorte). Las guías no salen en la foto guardada.
 
 ## Archivos
 - `index.html`, `css/`, `js/`: la página. `js/engine.js` es el motor compilado; `js/worker.js` lo corre aparte para que la pantalla no se trabe.

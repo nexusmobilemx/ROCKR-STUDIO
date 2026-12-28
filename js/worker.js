@@ -6,7 +6,7 @@ const MAX_EXPORT_PX = 16000000;   // Safari en iPhone no deja lienzos de más de
 let full = null, fullW = 0, fullH = 0;    // foto original orientada (ImageBitmap)
 let pw = 0, ph = 0, dw = 0, dh = 0;
 let baseRGBA = null;                       // vista previa sin editar, para comparar
-let dxBmp = null, dxKey = '';
+const dxBmps = new Map(); let dxNext = 0;   // fotos de doble exposición, por número
 let origKey = '', origFrame = null;
 let netLoading = null;
 
@@ -22,29 +22,39 @@ function toRGBA(argb, w, h) {
   return img;
 }
 function canvas(w, h) { const c = new OffscreenCanvas(w, h); return [c, c.getContext('2d', { willReadFrequently: true })]; }
-function parse(s) { const o = {}; for (const kv of s.split(';')) { const i = kv.indexOf('='); if (i > 0) o[kv.slice(0, i)] = Number(kv.slice(i + 1)); } return o; }
+function parse(s) { const o = {}; for (const kv of s.split(';')) { const i = kv.indexOf('='); if (i > 0) { const v = kv.slice(i + 1); o[kv.slice(0, i)] = /^-?[0-9.eE+-]+$/.test(v) ? Number(v) : v; } } return o; }
 function text(o) { return Object.entries(o).map(([k, v]) => k + '=' + (typeof v === 'boolean' ? (v ? 1 : 0) : v)).join(';'); }
 
-/** Coloca la segunda foto sobre un lienzo de w×h, como Session.dxMatrix en Android. */
-function dxMatrix(p, bw, bh, w, h) {
-  const s = p.dxScale * w / bw, a = p.dxAngle * Math.PI / 180, c = Math.cos(a) * s, sn = Math.sin(a) * s;
+/** Coloca una foto encima sobre un lienzo de w×h, como Session.dxMatrix en Android. g = {cx, cy, scale, angle}. */
+function dxMatrix(g, bw, bh, w, h) {
+  const s = g.scale * w / bw, a = g.angle * Math.PI / 180, c = Math.cos(a) * s, sn = Math.sin(a) * s;
   // T(cx,cy) · R · S · T(-bw/2,-bh/2)
-  return [c, sn, -sn, c, p.dxCx * w - (c * bw / 2 - sn * bh / 2), p.dxCy * h - (sn * bw / 2 + c * bh / 2)];
+  return [c, sn, -sn, c, g.cx * w - (c * bw / 2 - sn * bh / 2), g.cy * h - (sn * bw / 2 + c * bh / 2)];
 }
-function dxLayer(p, w, h) {
+function dxLayer(bmp, g, w, h) {
   const [c, x] = canvas(w, h);
   x.imageSmoothingQuality = 'high';
-  x.setTransform(...dxMatrix(p, dxBmp.width, dxBmp.height, w, h));
-  x.drawImage(dxBmp, 0, 0);
+  x.setTransform(...dxMatrix(g, bmp.width, bmp.height, w, h));
+  x.drawImage(bmp, 0, 0);
   return toARGB(x.getImageData(0, 0, w, h).data);
 }
-function syncDx(p) {
-  if (!p.dxOn || !dxBmp) { if (dxKey) { E.setDxLayers(new Int32Array(0), new Int32Array(0)); dxKey = ''; } return; }
-  const k = [p.dxCx, p.dxCy, p.dxScale, p.dxAngle, dxBmp.width, E.dxSerial()].join(':');
-  if (k === dxKey) return;
-  E.setDxLayers(dxLayer(p, pw, ph), dxLayer(p, dw, dh));
-  dxKey = k;
+/** Las capas de params.dxMore: "on,fusión,opacidad,dentro,cx,cy,escala,giro,z|…" */
+function moreGeoms(p) {
+  if (!p.dxMore || typeof p.dxMore !== 'string') return [];
+  return p.dxMore.split('|').map(t => { const f = t.split(',').map(Number); return { cx: f[4], cy: f[5], scale: f[6], angle: f[7] }; });
 }
+/** Que el motor tenga cada foto encima colocada donde va (solo se redibuja la que se movió). */
+function syncDx(p) {
+  const srcs = E.dxSrcList(), geoms = [{ cx: p.dxCx, cy: p.dxCy, scale: p.dxScale, angle: p.dxAngle }, ...moreGeoms(p)];
+  for (let i = 0; i < srcs.length; i++) {
+    const src = srcs[i], g = geoms[i], bmp = dxBmps.get(src);
+    if (src < 0 || !g || !bmp) continue;
+    const k = [g.cx, g.cy, g.scale, g.angle, pw].join(':');
+    if (E.dxPixelsKey(src) === k) continue;
+    E.setDxPixels(src, k, dxLayer(bmp, g, pw, ph), dxLayer(bmp, g, dw, dh));
+  }
+}
+function dxState() { return { params: E.getParams(), order: Array.from(E.dxOrder()), count: E.dxCount() }; }
 
 /** Dibuja una imagen ARGB (w×h) transformada en un cuadro fw×fh. */
 function transform(argb, w, h, m, fw, fh) {
@@ -70,7 +80,7 @@ const H = {
     baseRGBA = new Uint8ClampedArray(data);
     E.open(toARGB(data), pw, ph);
     dw = E.draftW(); dh = E.draftH();
-    if (dxBmp) { dxBmp.close(); dxBmp = null; } dxKey = ''; origKey = ''; origFrame = null;
+    for (const b of dxBmps.values()) b.close(); dxBmps.clear(); origKey = ''; origFrame = null;
     return { pw, ph, dw, dh, fullW, fullH, params: E.getParams(), defaults: E.defaults() };
   },
 
@@ -142,16 +152,25 @@ const H = {
     return { ok, why: ok ? '' : 'no encontré nada ahí' };
   },
 
-  // Segunda foto
-  async setDx({ blob }) {
-    if (dxBmp) dxBmp.close();
-    dxBmp = await createImageBitmap(blob, { imageOrientation: 'from-image' });
-    dxKey = '';
-    return { w: dxBmp.width, h: dxBmp.height };
+  // Doble exposición: hasta 4 fotos encima de la base. Las fotos se quedan guardadas para deshacer.
+  async setDx({ blob, add }) {
+    const bmp = await createImageBitmap(blob, { imageOrientation: 'from-image' });
+    const id = ++dxNext; dxBmps.set(id, bmp);
+    if (add && E.dxCount() > 0) E.addDx(id, bmp.width, bmp.height); else E.setDx(id, bmp.width, bmp.height);
+    return dxState();
   },
-  // la segunda foto se queda guardada: si deshaces "Quitar", vuelve
-  removeDx() { dxKey = ''; E.removeDx(); },
-  hasDx() { return !!dxBmp; },
+  dxInfo({ params }) { if (params) E.setParams(params); return dxState(); },
+  selectDx({ params, k }) { E.setParams(params); E.selectDx(k); return dxState(); },
+  moveDx({ params, dir }) { E.setParams(params); E.moveDx(dir); return dxState(); },
+  removeDx({ params }) { E.setParams(params); E.removeDx(); return dxState(); },
+  /** Miniatura de la foto src (para la fila de capas). */
+  dxThumb({ src }) {
+    const b = src === 0 ? full : dxBmps.get(src); if (!b) return null;
+    const k = 64 / Math.max(b.width, b.height), [c, x] = canvas(Math.max(1, Math.round(b.width * k)), Math.max(1, Math.round(b.height * k)));
+    x.drawImage(b, 0, 0, c.width, c.height);
+    const t = c.transferToImageBitmap(); return [t, [t]];
+  },
+  dxSrcs() { return Array.from(E.dxSrcList()); },
 
   // Carrusel: ajustes, look y FX sobre píxeles que manda la página (no usa el estado del editor)
   carGrade({ buf, w, h, look, amount, adj, fx }) {
@@ -169,7 +188,7 @@ const H = {
   },
 
   /** Copia a tamaño completo, por franjas, con el mismo motor. Devuelve un JPG. */
-  async exportJpg({ params, reel, id }) {
+  async exportJpg({ params, id }) {
     E.setParams(params);
     const p = parse(params);
     syncDx(p);
@@ -181,23 +200,31 @@ const H = {
     fx.imageSmoothingQuality = 'high';
     fx.drawImage(full, 0, 0, W, Hh);
     E.exportBegin(W, Hh);
-    let dxM = null;
-    if (p.dxOn && dxBmp) dxM = dxMatrix(p, dxBmp.width, dxBmp.height, W, Hh);
+    // 1. Doble exposición: cada capa se mezcla sobre la foto completa, de abajo hacia arriba, una a la vez
+    const n = E.exportLayerCount(), CB = Math.max(64, Math.floor(1200000 / W));
+    for (let li = 0; li < n; li++) {
+      const bmp = dxBmps.get(E.exportLayerSrc(li)); if (!bmp) continue;
+      const g = E.exportLayerGeom(li), m = dxMatrix({ cx: g[0], cy: g[1], scale: g[2], angle: g[3] }, bmp.width, bmp.height, W, Hh);
+      const [bc, bx] = canvas(W, CB);
+      bx.imageSmoothingQuality = 'high';
+      for (let y0 = 0; y0 < Hh; y0 += CB) {
+        const rows = Math.min(CB, Hh - y0);
+        bx.setTransform(1, 0, 0, 1, 0, 0); bx.clearRect(0, 0, W, CB);
+        bx.setTransform(m[0], m[1], m[2], m[3], m[4], m[5] - y0);
+        bx.drawImage(bmp, 0, 0);
+        const base = toARGB(fx.getImageData(0, y0, W, rows).data), dx = toARGB(bx.getImageData(0, 0, W, rows).data);
+        fx.putImageData(toRGBA(E.exportComposite(li, base, dx, W, rows, y0, Hh), W, rows), 0, y0);
+        await 0;
+      }
+      prog(8, n > 1 ? 'Doble exposición ' + (li + 1) + ' de ' + n : 'Doble exposición');
+    }
+    // 2. Etapa 1 por franjas (con una fila extra arriba y abajo)
     const BAND = Math.max(64, Math.floor(1200000 / W));
-    let [bandC, bandX] = dxM ? canvas(W, BAND + 2) : [null, null];
     for (let y0 = 0; y0 < Hh; y0 += BAND) {
       const rows = Math.min(BAND, Hh - y0);
       const m0 = y0 > 0 ? 1 : 0, m1 = y0 + rows < Hh ? 1 : 0, from = y0 - m0, rowsIn = rows + m0 + m1;
       const raw = toARGB(fx.getImageData(0, from, W, rowsIn).data);
-      let dx = new Int32Array(0);
-      if (dxM) {
-        bandX.setTransform(1, 0, 0, 1, 0, 0); bandX.clearRect(0, 0, W, BAND + 2);
-        bandX.setTransform(dxM[0], dxM[1], dxM[2], dxM[3], dxM[4], dxM[5] - from);
-        bandX.imageSmoothingQuality = 'high';
-        bandX.drawImage(dxBmp, 0, 0);
-        dx = toARGB(bandX.getImageData(0, 0, W, rowsIn).data);
-      }
-      const out = E.exportBand(raw, dx, W, rowsIn, m0, m1, from, Hh);
+      const out = E.exportBand(raw, W, rowsIn, m0, m1, from, Hh);
       bandOut.push([y0, rows, out]);
       if (bandOut.length > 1) flush(fx, W);
       prog(8 + Math.round(60 * (y0 + rows) / Hh), 'Aplicando la edición');
@@ -241,12 +268,6 @@ const H = {
         prog(80 + Math.round(10 * (y0 + rows) / fh), 'Grano y textura');
         await 0;
       }
-    }
-    if (reel && fw > 1080) {
-      const [rc, rx] = canvas(1080, 1920);
-      rx.imageSmoothingQuality = 'high';
-      rx.drawImage(frameC, 0, 0, 1080, 1920);
-      frameC = rc; fw = 1080; fh = 1920;
     }
     prog(92, 'Guardando');
     const blob = await frameC.convertToBlob({ type: 'image/jpeg', quality: 0.95 });
