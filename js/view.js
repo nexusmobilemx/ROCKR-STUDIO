@@ -6,7 +6,8 @@ export const MODE_FRAME = 0, MODE_CROP = 1, MODE_MASK = 2, MODE_DX = 3;
 export const DX_MOVE = 0, DX_ERASE = 1, DX_RESTORE = 2;
 
 const GREEN = '#7cff00', MAG = '#ff1fd0', TEXT = '#f4fff6';
-const G_NONE = 0, G_ZOOM = 1, G_SPLIT = 2, G_BRUSH = 3, G_DX = 4, G_CROP = 5, G_PENDING = 6, G_ADJ = 7, G_PICK = 8, G_POINT = 9, G_VIG = 10, G_PAN = 11;
+const G_NONE = 0, G_ZOOM = 1, G_SPLIT = 2, G_BRUSH = 3, G_DX = 4, G_CROP = 5, G_PENDING = 6, G_ADJ = 7, G_PICK = 8, G_POINT = 9, G_VIG = 10, G_PAN = 11, G_CORNER = 12;
+export const CW = 1080, CH = 1920;   // lienzo 9:16 (como Session.CW/CH en Android)
 
 const mul = (m, n) => [m[0] * n[0] + m[2] * n[1], m[1] * n[0] + m[3] * n[1], m[0] * n[2] + m[2] * n[3], m[1] * n[2] + m[3] * n[3],
   m[0] * n[4] + m[2] * n[5] + m[4], m[1] * n[4] + m[3] * n[5] + m[5]];
@@ -15,6 +16,12 @@ const ap = (m, x, y) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]]
 const clamp = (v, a, b) => v < a ? a : (v > b ? b : v);
 /** Java {a,b,c,d,e,f} (x' = a·x + b·y + c) → lienzo [a, b, c, d, e, f] (x' = a·x + c·y + e). */
 export const fromJava = (g, o = 0) => [g[o], g[o + 3], g[o + 1], g[o + 4], g[o + 2], g[o + 5]];
+/** Lienzo [a, b, c, d, e, f]: foto bw×bh con centro (0..1), escala (ancho / ancho del espacio) y giro → espacio w×h (Session.dxMatrix). */
+export function place(cx, cy, scale, angle, bw, bh, w, h) {
+  const s = scale * w / bw, a = angle * Math.PI / 180, c = Math.cos(a) * s, sn = Math.sin(a) * s;
+  return [c, sn, -sn, c, cx * w - (c * bw / 2 - sn * bh / 2), cy * h - (sn * bw / 2 + c * bh / 2)];
+}
+export { mul, inv, ap };
 
 export class PhotoView {
   constructor(canvas, app) {
@@ -46,11 +53,11 @@ export class PhotoView {
 
   setMode(m) {
     if (m === this.mode) return;
-    const memo = this.mode !== MODE_CROP ? this.captureZoom() : null;
-    if (this.mode !== MODE_CROP) this.zoomMemo = memo;
+    const cv = this.s && this.s.canvas();
+    if (this.mode !== MODE_CROP || cv) this.zoomMemo = this.captureZoom();
     this.mode = m;
     this.zs = 1; this.tx = 0; this.ty = 0;
-    if (m !== MODE_CROP && this.zoomMemo) this.restoreZoom(this.zoomMemo);
+    if ((m !== MODE_CROP || cv) && this.zoomMemo) this.restoreZoom(this.zoomMemo);
     this.draw();
   }
 
@@ -60,6 +67,7 @@ export class PhotoView {
 
   contentSize(m = this.mode) {
     const s = this.s; if (!s) return [1, 1];
+    if (s.canvas()) return [CW, CH];   // el lienzo: el mismo tamaño en todas las pestañas
     if (m === MODE_CROP) return s.rotatedSize();
     if (m === MODE_FRAME) return s.frameSize();
     return [s.pw, s.ph];
@@ -67,9 +75,9 @@ export class PhotoView {
 
   fitFor(m = this.mode) {
     const [cw, ch] = this.contentSize(m);
-    const pad = m === MODE_CROP ? 24 : 6;
+    const crop = m === MODE_CROP && !this.s.canvas(), pad = crop ? 24 : 6;
     const f = Math.min((this.W - 2 * pad) / cw, (this.H - 2 * pad) / ch);
-    const y = this.topAligned && m !== MODE_CROP ? pad : (this.H - ch * f) / 2;
+    const y = this.topAligned && !crop ? pad : (this.H - ch * f) / 2;
     return [f, (this.W - cw * f) / 2, y];
   }
 
@@ -83,7 +91,7 @@ export class PhotoView {
     if (!s || (this.zs === 1 && this.tx === 0 && this.ty === 0) || !this.W) return null;
     let [lx, ly] = this.toLogical(this.W / 2, this.H / 2);
     let per = this.viewScale();
-    if (this.mode === MODE_FRAME) {
+    if (this.mode === MODE_FRAME && !s.canvas()) {
       const m = s.frameMatrix();
       [lx, ly] = ap(inv(m), lx, ly);
       per *= Math.hypot(m[0], m[1]);
@@ -94,7 +102,7 @@ export class PhotoView {
   restoreZoom(memo) {
     const s = this.s; if (!s || !this.W) return;
     let [lx, ly, per] = memo;
-    if (this.mode === MODE_FRAME) {
+    if (this.mode === MODE_FRAME && !s.canvas()) {
       const m = s.frameMatrix();
       [lx, ly] = ap(m, lx, ly);
       per /= Math.hypot(m[0], m[1]);
@@ -118,9 +126,10 @@ export class PhotoView {
     this.draw();
   }
 
-  /** Máscara del sujeto en verde (o el borrador de la segunda foto). bytes 0..255 de pw×ph. */
-  setMaskBytes(bytes, w, h) {
+  /** Máscara del sujeto en verde: bytes 0..255 de w×h de la foto que se ajusta; m = esa foto → espacio de mezcla. */
+  setMaskBytes(bytes, w, h, m) {
     if (!bytes || !bytes.length) { this.maskCanvas = null; this.draw(); return; }
+    this.maskMatrix = m || [1, 0, 0, 1, 0, 0];
     if (!this.maskCanvas || this.maskCanvas.width !== w || this.maskCanvas.height !== h) {
       this.maskCanvas = document.createElement('canvas'); this.maskCanvas.width = w; this.maskCanvas.height = h;
     }
@@ -133,6 +142,7 @@ export class PhotoView {
   // ---------------------------------------------------------------- dibujar
 
   currentBitmap() {
+    if (this.s && this.s.canvas() && this.frame) return this.holdOriginal && this.orig ? this.orig : this.frame;
     if (this.mode === MODE_FRAME) return this.holdOriginal && this.orig ? this.orig : this.frame;
     return this.processed;
   }
@@ -140,7 +150,7 @@ export class PhotoView {
   /** bitmap → contenido lógico */
   contentMatrix(bmp) {
     const s = this.s, [cw, ch] = this.contentSize();
-    if (this.mode === MODE_CROP) {
+    if (this.mode === MODE_CROP && !s.canvas()) {
       return mul(s.canvasMatrix(), [s.pw / bmp.width, 0, 0, s.ph / bmp.height, 0, 0]);
     }
     return [cw / bmp.width, 0, 0, ch / bmp.height, 0, 0];
@@ -186,17 +196,18 @@ export class PhotoView {
     x.setTransform(d, 0, 0, d, 0, 0);
     if (this.mode === MODE_FRAME && this.holdOriginal) this.tag('ORIGINAL', this.W / 2 - 38, 12, false);
     if (this.mode === MODE_MASK && this.showMask && this.maskCanvas) {
-      const mv = mul(zf, [cw / this.maskCanvas.width, 0, 0, ch / this.maskCanvas.height, 0, 0]);
+      const mv = mul(zf, this.maskMatrix || [cw / this.maskCanvas.width, 0, 0, ch / this.maskCanvas.height, 0, 0]);
       x.setTransform(d * mv[0], d * mv[1], d * mv[2], d * mv[3], d * mv[4], d * mv[5]);
       x.drawImage(this.maskCanvas, 0, 0);
       x.setTransform(d, 0, 0, d, 0, 0);
     }
-    if (this.mode === MODE_CROP) this.drawCrop();
+    if (this.mode === MODE_CROP && !this.s.canvas()) this.drawCrop();
     if (((this.mode === MODE_MASK && this.brushTool) || (this.mode === MODE_DX && this.dxTool !== DX_MOVE)) && this.cursor) {
       x.strokeStyle = MAG; x.lineWidth = 2; x.setLineDash([5, 4]);
       x.beginPath(); x.arc(this.cursor[0], this.cursor[1], this.brushRadius, 0, 7); x.stroke(); x.setLineDash([]);
     }
-    if (this.s.p.aspect === 6 && !this.s.p.aspectLandscape && !this.compare && !this.holdOriginal) this.drawReelGuides();
+    if (this.s.canvas() && !this.compare && !this.holdOriginal) this.drawReelGuides();
+    if (this.mode === MODE_DX && this.dxTool === DX_MOVE && this.hasMovable()) this.drawLayerBox();
     if (this.mode === MODE_FRAME && this.vigEdit && !this.compare) this.drawVig();
     if (this.pointPick && !this.compare && (this.mode === MODE_FRAME || (this.tapAnyMode && this.mode !== MODE_CROP))) this.drawPoint();
     if (this.gesture === G_PICK) this.drawPickList();
@@ -289,24 +300,13 @@ export class PhotoView {
   }
 
   /**
-   * Recorte 9:16 vertical: zona segura de Reels de Instagram (solo en pantalla), como Android 2.7. En un cuadro de
-   * 1080 × 1920 la app tapa arriba 270 px, abajo 420 px y la columna de botones de la derecha (140 px). En Sujeto y
-   * Doble, que muestran la foto completa, además se oscurece lo que queda fuera del recorte y el cuadro va en verde.
+   * Lienzo 9:16: zona segura de Reels de Instagram (solo en pantalla), como Android 2.8. En el lienzo de 1080 × 1920 la
+   * app tapa arriba 270 px, abajo 420 px y la columna de botones de la derecha (140 px). El borde del lienzo va en verde.
    */
   drawReelGuides() {
-    const s = this.s, p = s.p, [W, H] = s.frameSize();
-    let m;                                            // cuadro final → contenido lógico
-    if (this.mode === MODE_FRAME) m = [1, 0, 0, 1, 0, 0];
-    else if (this.mode === MODE_CROP) { const [cw, ch] = s.rotatedSize(); m = [1, 0, 0, 1, p.cropL * cw, p.cropT * ch]; }
-    else m = inv(s.frameMatrix());
-    m = mul(this.zf(), m);
+    const W = CW, H = CH, m = this.zf();
     const x = this.x, poly = (l, t, r, b) => { const q = [ap(m, l, t), ap(m, r, t), ap(m, r, b), ap(m, l, b)]; x.beginPath(); x.moveTo(...q[0]); for (let i = 1; i < 4; i++) x.lineTo(...q[i]); x.closePath(); };
-    if (this.mode === MODE_MASK || this.mode === MODE_DX) {
-      x.save(); x.beginPath(); x.rect(0, 0, this.W, this.H);
-      const q = [ap(m, 0, 0), ap(m, W, 0), ap(m, W, H), ap(m, 0, H)]; x.moveTo(...q[0]); for (let i = 1; i < 4; i++) x.lineTo(...q[i]); x.closePath();
-      x.fillStyle = 'rgba(0,0,0,.6)'; x.fill('evenodd'); x.restore();
-      poly(0, 0, W, H); x.strokeStyle = GREEN; x.lineWidth = 1.6; x.stroke();
-    }
+    poly(0, 0, W, H); x.strokeStyle = GREEN; x.lineWidth = 1.6; x.stroke();
     const top = H * 270 / 1920, bottom = H * 420 / 1920, right = W * 140 / 1080;
     x.fillStyle = 'rgba(0,0,0,.25)';
     poly(0, 0, W, top); x.fill(); poly(0, H - bottom, W, H); x.fill(); poly(W - right, H * 0.45, W, H - bottom); x.fill();
@@ -317,6 +317,59 @@ export class PhotoView {
     x.fillText('ZONA SEGURA REEL', lp[0] + 6, lp[1] + 14);
   }
 
+  // Capas: la foto elegida (o la base en el lienzo) con su recuadro magenta y esquinas para cambiar el tamaño
+
+  /** ¿Hay una foto que se pueda mover con el dedo? En el lienzo, la base también. */
+  hasMovable() {
+    const s = this.s; if (!s) return false;
+    if (s.p.layerSel === 1 && s.hasDx()) return true;
+    return s.canvas() && !s.p.layerSel;
+  }
+
+  movingBase() { const s = this.s; return s.canvas() && (!s.p.layerSel || !s.hasDx()); }
+
+  layerT() { const p = this.s.p; return this.movingBase() ? [p.cvCx, p.cvCy, p.cvScale > 0 ? p.cvScale : 1, p.cvAngle] : [p.dxCx, p.dxCy, p.dxScale, p.dxAngle]; }
+
+  setLayerT(cx, cy, sc, ang) {
+    const p = this.s.p;
+    if (this.movingBase()) { p.cvCx = cx; p.cvCy = cy; p.cvScale = sc; p.cvAngle = ang; }
+    else { p.dxCx = cx; p.dxCy = cy; p.dxScale = sc; p.dxAngle = ang; }
+  }
+
+  /** Esquinas de la foto elegida en pantalla (4 puntos) y su centro. */
+  layerCorners() {
+    const s = this.s, [sw, sh] = s.spaceSize();
+    let bw, bh;
+    if (this.movingBase()) { bw = s.pw; bh = s.ph; } else { [bw, bh] = s.dxDims(); }
+    const t = this.layerT(), m = mul(this.zf(), place(t[0], t[1], t[2], t[3], bw, bh, sw, sh));
+    return [ap(m, 0, 0), ap(m, bw, 0), ap(m, bw, bh), ap(m, 0, bh), ap(m, bw / 2, bh / 2)];
+  }
+
+  drawLayerBox() {
+    const q = this.layerCorners(), x = this.x;
+    x.strokeStyle = MAG; x.lineWidth = 2;
+    x.beginPath(); x.moveTo(...q[0]); for (let k = 1; k < 4; k++) x.lineTo(...q[k]); x.closePath(); x.stroke();
+    for (let k = 0; k < 4; k++) {
+      x.beginPath(); x.arc(q[k][0], q[k][1], 9, 0, 7);
+      x.fillStyle = '#fff'; x.fill(); x.strokeStyle = MAG; x.lineWidth = 2.5; x.stroke();
+    }
+  }
+
+  /** ¿Tocó una esquina de la foto elegida? */
+  cornerAt(px, py) {
+    const q = this.layerCorners();
+    for (let k = 0; k < 4; k++) if (Math.hypot(px - q[k][0], py - q[k][1]) < 26) {
+      this.cornerC = q[4]; this.cornerD0 = Math.hypot(px - q[4][0], py - q[4][1]); this.cornerS0 = this.layerT()[2];
+      return this.cornerD0 > 1;
+    }
+    return false;
+  }
+
+  moveCorner(px, py) {
+    const t = this.layerT(), d = Math.hypot(px - this.cornerC[0], py - this.cornerC[1]);
+    this.setLayerT(t[0], t[1], clamp(this.cornerS0 * d / this.cornerD0, 0.05, 10), t[3]);
+    this.app.onDxChanged(false);
+  }
 
   // Viñeta: punto verde = centro, blancos = abrir o cerrar, magenta = girar
   vigScreen() {
@@ -416,7 +469,7 @@ export class PhotoView {
     const now = performance.now();
     if (this.pointers.size === 1) {
       // doble toque: regresa la foto a su lugar
-      if (now - this.lastTap < 300 && Math.hypot(px - this.lastTapX, py - this.lastTapY) < 30 && this.mode !== MODE_CROP && !this.brushTool && !(this.mode === MODE_DX)) {
+      if (now - this.lastTap < 300 && Math.hypot(px - this.lastTapX, py - this.lastTapY) < 30 && (this.mode !== MODE_CROP || this.s.canvas()) && !this.brushTool && !(this.mode === MODE_DX)) {
         this.resetZoom(); this.lastTap = 0; this.gesture = G_NONE; return;
       }
       this.lastTap = now; this.lastTapX = px; this.lastTapY = py;
@@ -429,8 +482,9 @@ export class PhotoView {
       else if (vh >= 0) { this.gesture = G_VIG; this.vigWhich = vh; }
       else if (this.pointPick && (this.mode === MODE_FRAME || (this.tapAnyMode && this.mode !== MODE_CROP))) { this.gesture = G_POINT; this.setPoint(px, py, false); }
       else if ((this.mode === MODE_MASK && this.brushTool) || (this.mode === MODE_DX && this.dxTool !== DX_MOVE)) { this.gesture = G_BRUSH; this.brushAt(px, py, true); }
-      else if (this.mode === MODE_DX && this.dxTool === DX_MOVE && this.s.p.dxOn) { this.gesture = G_DX; this.startDx(); }
-      else if (this.mode === MODE_CROP) this.startCrop(px, py);
+      else if (this.mode === MODE_DX && this.dxTool === DX_MOVE && this.hasMovable() && this.cornerAt(px, py)) { this.gesture = G_CORNER; }
+      else if (this.mode === MODE_DX && this.dxTool === DX_MOVE && this.hasMovable()) { this.gesture = G_DX; this.startDx(); }
+      else if (this.mode === MODE_CROP && !this.s.canvas()) this.startCrop(px, py);
       else if (this.adjustable()) { this.gesture = G_PENDING; }
       clearTimeout(this.holdT);
       if (this.mode === MODE_FRAME && !this.compare && (this.gesture === G_NONE || this.gesture === G_PENDING)) {
@@ -442,8 +496,9 @@ export class PhotoView {
       clearTimeout(this.holdT);
       if (this.gesture === G_ADJ) this.app.onAdjust(true);
       if (this.gesture === G_BRUSH) this.app.onBrush(false, true);
-      if (this.mode === MODE_DX && this.dxTool === DX_MOVE && this.s.p.dxOn) { this.gesture = G_DX; this.startDx(); }
-      else if (this.mode !== MODE_CROP) { this.gesture = G_ZOOM; this.startZoom(); }
+      if (this.gesture === G_CORNER) this.app.onDxChanged(true);
+      if (this.mode === MODE_DX && this.dxTool === DX_MOVE && this.hasMovable()) { this.gesture = G_DX; this.startDx(); }
+      else if (this.mode !== MODE_CROP || this.s.canvas()) { this.gesture = G_ZOOM; this.startZoom(); }
       this.holdOriginal = false; this.cursor = null;
     }
     this.draw();
@@ -464,6 +519,7 @@ export class PhotoView {
     else if (g === G_SPLIT) this.moveSplit(px);
     else if (g === G_BRUSH) this.brushAt(px, py, false);
     else if (g === G_DX) this.moveDx();
+    else if (g === G_CORNER) this.moveCorner(px, py);
     else if (g === G_CROP) this.moveCrop(px, py);
     else if (g === G_PENDING) this.decideSwipe(px, py);
     else if (g === G_ADJ) this.moveAdj(px);
@@ -487,7 +543,7 @@ export class PhotoView {
     clearTimeout(this.holdT);
     const g = this.gesture;
     if (g === G_BRUSH) this.app.onBrush(false, true);
-    if (g === G_DX) this.app.onDxChanged(true);
+    if (g === G_DX || g === G_CORNER) this.app.onDxChanged(true);
     if (g === G_CROP) this.app.onCropChanged(true);
     if (g === G_ADJ) this.app.onAdjust(true);
     if (g === G_POINT && !cancel) this.setPoint(px, py, true);
@@ -500,7 +556,7 @@ export class PhotoView {
   }
 
   wheel(e) {
-    if (!this.s || this.mode === MODE_CROP) return;
+    if (!this.s || (this.mode === MODE_CROP && !this.s.canvas())) return;
     e.preventDefault();
     const [px, py] = this.pos(e);
     const k = Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0015));
@@ -555,11 +611,20 @@ export class PhotoView {
     this.ty = this.mid0[1] - (this.mid0[1] - ty0) * k + (my - this.mid0[1]);
   }
 
-  // Pincel: toques en píxeles de la vista previa (= máscara)
+  // Pincel: el sujeto se pinta en píxeles de la foto que se ajusta; el borrador de la capa, en el espacio de mezcla
   brushAt(px, py, start) {
-    const [lx, ly] = this.toLogical(px, py);
-    const rad = this.brushRadius / this.viewScale();
+    const s = this.s;
+    let [lx, ly] = this.toLogical(px, py);
+    let rad = this.brushRadius / this.viewScale();
     const which = this.mode === MODE_MASK ? 0 : 1;
+    if (which === 0) {
+      const m = s.ownerToSpace();
+      [lx, ly] = ap(inv(m), lx, ly);
+      rad /= Math.hypot(m[0], m[1]);
+    } else {
+      const [cw] = s.spaceSize(), [mw, mh] = s.dxMaskDims(), [, ch] = s.spaceSize();
+      lx *= mw / cw; ly *= mh / ch; rad *= mw / cw;
+    }
     const add = this.mode === MODE_MASK ? this.brushAdd : this.dxTool === DX_RESTORE;
     const op = this.mode === MODE_MASK ? clamp(this.brushOpacity / 100, 0.01, 1) : 1;
     const list = [];
@@ -574,8 +639,7 @@ export class PhotoView {
   }
 
   startDx(single) {
-    const p = this.s.p;
-    this.dx0 = [p.dxCx, p.dxCy, p.dxScale, p.dxAngle];
+    this.dx0 = this.layerT();
     const pts = [...this.pointers.values()];
     if (!single && pts.length >= 2) {
       const [a, b] = pts;
@@ -587,16 +651,17 @@ export class PhotoView {
   }
 
   moveDx() {
-    const p = this.s.p, sc = this.viewScale(), pts = [...this.pointers.values()];
-    let mx, my;
+    const sc = this.viewScale(), pts = [...this.pointers.values()];
+    let mx, my, scale = this.dx0[2], ang = this.dx0[3];
     if (pts.length >= 2 && this.span0 > 0) {
       const [a, b] = pts;
       mx = (a[0] + b[0]) / 2; my = (a[1] + b[1]) / 2;
-      p.dxScale = clamp(this.dx0[2] * Math.hypot(a[0] - b[0], a[1] - b[1]) / this.span0, 0.05, 10);
-      p.dxAngle = this.dx0[3] + (Math.atan2(b[1] - a[1], b[0] - a[0]) * 180 / Math.PI - this.ang0);
+      scale = clamp(this.dx0[2] * Math.hypot(a[0] - b[0], a[1] - b[1]) / this.span0, 0.05, 10);
+      ang = this.dx0[3] + (Math.atan2(b[1] - a[1], b[0] - a[0]) * 180 / Math.PI - this.ang0);
+      if (Math.abs(ang - Math.round(ang / 90) * 90) < 2.5) ang = Math.round(ang / 90) * 90;   // imán en 0°, 90°…
     } else { [mx, my] = pts[0]; }
-    p.dxCx = this.dx0[0] + (mx - this.mid0[0]) / sc / this.s.pw;
-    p.dxCy = this.dx0[1] + (my - this.mid0[1]) / sc / this.s.ph;
+    const [sw, sh] = this.s.spaceSize();
+    this.setLayerT(this.dx0[0] + (mx - this.mid0[0]) / sc / sw, this.dx0[1] + (my - this.mid0[1]) / sc / sh, scale, ang);
     this.app.onDxChanged(false);
   }
 

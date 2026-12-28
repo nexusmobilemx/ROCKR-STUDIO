@@ -1,5 +1,5 @@
 // Rockr Studio web: funciona sin internet una vez abierta. La IA (model/magic.rseg) se guarda la primera vez que se usa.
-const VERSION = 'rockr-studio-1.1.1';
+const VERSION = 'rockr-studio-1.2.0';
 const SHELL = ['./', 'index.html', 'css/app.css', 'js/app.js', 'js/view.js', 'js/worker.js', 'js/engine.js', 'js/exif.js', 'js/carousel.js',
   'manifest.json', 'img/logo.png', 'img/icon-192.png', 'img/icon-512.png', 'img/apple-touch-icon.png'];
 

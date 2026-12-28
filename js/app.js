@@ -1,10 +1,10 @@
 // Rockr Studio web by @rockrphoto: inicio, editor y guardado. Las mismas herramientas que la app de Android.
 import * as G from './engine.js';
-import { PhotoView, MODE_FRAME, MODE_CROP, MODE_MASK, MODE_DX, DX_MOVE, DX_ERASE, DX_RESTORE, fromJava } from './view.js';
+import { PhotoView, MODE_FRAME, MODE_CROP, MODE_MASK, MODE_DX, DX_MOVE, DX_ERASE, DX_RESTORE, fromJava, place, inv, ap, CW, CH } from './view.js';
 import { withExif } from './exif.js';
 import { openCarousel, carouselSaved } from './carousel.js';
 
-export const VERSION = '1.1';
+export const VERSION = '1.2';
 /** La vista de PC (panel a la derecha) espera el visto bueno de César sobre la maqueta; mientras, PC usa el acomodo del celular. */
 const PC_LAYOUT = false;
 const $ = s => document.querySelector(s);
@@ -43,7 +43,8 @@ const BLEND_NAMES = ['Normal', 'Trama', 'Multiplicar', 'Superponer', 'Luz suave'
 const TEXTURE_NAMES = ['Ninguna', 'Polvo', 'Rayones', 'Papel'];
 const STAR_NAMES = ['4 puntas', '6 puntas', '8 puntas'], FLARE_NAMES = ['Azul', 'Cálido'], MOTION_NAMES = ['Zoom', 'Dirección', 'Giro'];
 const LEAK_NAMES = ['Cálida', 'Roja', 'Ámbar', 'Magenta'], HAZE_NAMES = ['Humo blanco', 'Azul', 'Magenta', 'Ámbar'];
-const REEL_ASPECT = 6;   // 9:16: en vertical se ven las guías de la zona segura de Reels
+const REEL_ASPECT = 6;   // 9:16 vertical: el lienzo, con las guías de la zona segura de Reels
+const MAX_DX = 4;
 
 class Session {
   constructor(info, file) {
@@ -51,10 +52,32 @@ class Session {
     this.file = file; this.name = file.name || 'foto.jpg';
     this.p = parse(info.params);
     this.defaults = parse(info.defaults);
-    this.hasSubject = false; this.dxCount = 0; this.dxOrder = []; this.dxSrcs = [];
+    this.hasSubject = false; this.baseHasSubject = false; this.dxCount = 0; this.dxOrder = []; this.dxSrcs = []; this.dims = {};
   }
   text() { return text(this.p); }
-  geom() { const t = this.text(); if (t !== this._gk) { this._gk = t; this._g = G.frameGeom(t, this.pw, this.ph); this._c = G.canvasGeom(t, this.pw, this.ph); } }
+  /** Lienzo 9:16: el recorte 9:16 vertical; la base y las capas se acomodan libres sobre negro (Android 2.8). */
+  canvas() { return this.p.aspect === REEL_ASPECT && !this.p.aspectLandscape; }
+  spaceSize() { return this.canvas() ? [CW, CH] : [this.pw, this.ph]; }
+  hasDx() { return !!this.p.dxOn && this.dxSrcs.length > 0 && this.dxSrcs[0] >= 0; }
+  dxDims() { return this.dims[this.dxSrcs[0]] || [this.pw, this.ph]; }
+  /** ¿Los botones (y Sujeto) trabajan sobre la capa elegida? (Ajustes por foto) */
+  onDxLayer() { return !!this.p.perPhoto && this.p.layerSel === 1 && this.hasDx(); }
+  ownerDims() { return this.onDxLayer() ? this.dxDims() : [this.pw, this.ph]; }
+  baseToSpace() {
+    const [w, h] = this.spaceSize(), p = this.p;
+    return this.canvas() ? place(p.cvCx, p.cvCy, p.cvScale > 0 ? p.cvScale : 1, p.cvAngle, this.pw, this.ph, w, h) : [1, 0, 0, 1, 0, 0];
+  }
+  /** La foto que se ajusta (píxeles de su máscara) → espacio de mezcla. */
+  ownerToSpace() {
+    if (!this.onDxLayer()) return this.baseToSpace();
+    const [w, h] = this.spaceSize(), [bw, bh] = this.dxDims(), p = this.p;
+    return place(p.dxCx, p.dxCy, p.dxScale, p.dxAngle, bw, bh, w, h);
+  }
+  dxMaskDims() { return this.canvas() ? [CW / 2, CH / 2] : [this.pw, this.ph]; }
+  layerNum() { const i = this.dxOrder.indexOf(-1); return (i < 0 ? 0 : i) + 2; }
+  geom() {
+    if (this.canvas()) { this._gk = ''; this._g = this._c = [CW, CH, 1, 0, 0, 0, 1, 0]; return; }
+    const t = this.text(); if (t !== this._gk) { this._gk = t; this._g = G.frameGeom(t, this.pw, this.ph); this._c = G.canvasGeom(t, this.pw, this.ph); } }
   frameSize() { this.geom(); return [this._g[0], this._g[1]]; }
   frameMatrix() { this.geom(); return fromJava(this._g, 2); }
   canvasMatrix() { this.geom(); return fromJava(this._c, 2); }
@@ -65,8 +88,8 @@ class Session {
   usesFx() { const p = this.p; return p.glow > 0 || p.halation > 0 || p.stars > 0 || p.flare > 0 || p.motion > 0 || p.rgbSplit > 0 || p.leak > 0 || p.haze > 0; }
 }
 
-// la edición anterior (como LastEdit en Android): todo menos recorte, sujeto/fondo y segunda foto
-const LAST_SKIP = /^(rot90|straighten|aspect|aspectLandscape|crop[LTRB]|dx.*|subject\..*|background\..*)$/;
+// la edición anterior (como LastEdit en Android): todo menos recorte, lienzo, sujeto/fondo y capas
+const LAST_SKIP = /^(rot90|straighten|aspect|aspectLandscape|crop[LTRB]|dx.*|cv.*|perPhoto|layerSel|adjGlobal|adjBase|adjDx|subject\..*|background\..*)$/;
 const LastEdit = {
   exists: () => !!store.get('rockr.lastEdit'),
   save(p) { const o = {}; for (const k in p) if (!LAST_SKIP.test(k)) o[k] = p[k]; store.set('rockr.lastEdit', JSON.stringify(o)); },
@@ -75,7 +98,8 @@ const LastEdit = {
 
 // ------------------------------------------------------------------ aplicación
 
-const TABS = ['Looks', 'Luz', 'Color', 'Efectos', 'Recorte', 'Sujeto', 'Doble', 'FX'];
+const TABS = ['Looks', 'Luz', 'Color', 'Efectos', 'Recorte', 'Sujeto', 'Capas', 'FX'];
+const RAIL_ORDER = [6, 0, 1, 2, 3, 4, 5, 7];   // Capas arriba de la columna (Android 2.8)
 const LIGHT = [['exposure', 'Exposición'], ['contrast', 'Contraste'], ['highlights', 'Altas luces'], ['shadows', 'Sombras'], ['whites', 'Blancos'], ['blacks', 'Negros']];
 const COLOR = [['temperature', 'Temperatura'], ['tint', 'Tinte'], ['vibrance', 'Vibrancia'], ['saturation', 'Saturación']];
 const EFF_NAMES = ['Claridad', 'Nitidez', 'Enfoque', 'Ruido', 'Viñeta', 'Mate', 'Grano', 'Textura', 'Barras'];
@@ -186,7 +210,7 @@ class App {
       return;
     }
     this.busyNote(null);
-    this.subSel.fill(0); this.adjIdx.fill(0); this.editingSubject = true;
+    this.subSel.fill(0); this.adjIdx.fill(0); this.editingSubject = true; this.thumbs = new Map();
     this.view.brushTool = false; this.view.compare = false; this.view.showMask = true; this.view.dxTool = DX_MOVE;
     this.view.maskCanvas = null; this.view.frame = this.view.processed = this.view.orig = null;
     this.view.showHint = !store.get('rockr.hintSeen');
@@ -213,7 +237,8 @@ class App {
     $('#toCarousel').addEventListener('click', () => this.confirmLeave(() => { this.setHomeMode(1); this.showHome(); }));
     $('#lastEditTop').addEventListener('click', () => this.applyLastEdit());
     const rail = $('#rail'), grid = $('#toolGrid');
-    TABS.forEach((t, i) => {
+    RAIL_ORDER.forEach(i => {
+      const t = TABS[i];
       for (const host of [rail, grid]) {
         const b = el('button', 'tool', t); b.dataset.tab = i;
         b.addEventListener('click', () => this.selectTab(i));
@@ -259,8 +284,8 @@ class App {
       ['Abrir otra foto', false, () => this.confirmLeave(() => this.showHome())],
       ['Restablecer todo', false, async () => {
         const s = this.session;
-        await call('clearSubject'); s.hasSubject = false;
         for (let i = 0; i < 6 && s.dxCount > 0; i++) this.dxApply(await call('removeDx', { params: s.text() }));
+        await call('clearAll'); s.hasSubject = false; s.baseHasSubject = false;
         s.p = Object.assign({}, s.defaults); s.p.aspectLandscape = s.pw > s.ph ? 1 : 0; s.dxSrcs = [];
         this.view.maskCanvas = null; this.committed(); this.buildPanel();
       }],
@@ -277,7 +302,11 @@ class App {
   }
 
   wantOriginal() { if (!this.view.orig || this._origKey !== this.geomKey()) { this.origWanted = true; this.requestRender(false); } }
-  geomKey() { const p = this.session.p; return [p.rot90, p.straighten, p.cropL, p.cropT, p.cropR, p.cropB].join(':'); }
+  geomKey() {
+    const s = this.session, p = s.p;
+    if (s.canvas()) return ['cv', p.cvCx, p.cvCy, p.cvScale, p.cvAngle, p.dxOn, p.dxCx, p.dxCy, p.dxScale, p.dxAngle, p.dxOpacity, p.dxBlend, p.dxZ, p.dxMore, s.dxCount].join(':');
+    return [p.rot90, p.straighten, p.cropL, p.cropT, p.cropR, p.cropB, p.aspect].join(':');
+  }
 
   hintSeen() { store.set('rockr.hintSeen', '1'); }
 
@@ -285,8 +314,7 @@ class App {
     if (!this.session) return;
     const r = await call(which);
     this.session.p = parse(r.params);
-    this.session.hasSubject = await call('hasSubject');
-    await this.refreshDx(); this.session.dxSrcs = await call('dxSrcs');
+    await this.refreshDx(); await this.refreshSubjects();
     this.updateUndo(r.canUndo, r.canRedo);
     this.refreshMask(); this.buildPanel(); this.requestRender(false);
   }
@@ -339,17 +367,17 @@ class App {
     do {
       this._maskAgain = false;
       const b = await call('mask', { which: this.view.brushTool ? 2 : 0, params: s.text() });
-      if (this.session === s) this.view.setMaskBytes(b, s.pw, s.ph);
+      if (this.session === s) this.view.setMaskBytes(b.bytes, b.w, b.h, b.m);
     } while (this._maskAgain);
     this._maskBusy = false;
   }
 
   brush(which, start, list, add, op) {
     const s = this.session;
-    if (start) { worker.postMessage({ id: 0, cmd: 'beginStroke', args: { which } }); if (which === 0) s.hasSubject = true; }
+    if (start) { worker.postMessage({ id: 0, cmd: 'beginStroke', args: { which, params: s.text() } }); if (which === 0) { s.hasSubject = true; if (!s.onDxLayer()) s.baseHasSubject = true; } }
     worker.postMessage({ id: 0, cmd: 'dabs', args: { which, list, add, op } });
     if (which === 0) this.refreshMask();
-    if (this.view.mode === MODE_DX || s.usesLocal() || s.p.dxInside) this.requestRender(true);
+    if (this.view.mode === MODE_DX || s.usesLocal() || s.p.dxInside || s.p.perPhoto) this.requestRender(true);
   }
 
   onBrush(start, end) { if (end) { this.committed(); if (this.view.mode === MODE_MASK) this.refreshMask(); } }
@@ -391,7 +419,10 @@ class App {
     const host = this.panelEl; host.replaceChildren();
     this.adjList = []; this.sliders = []; this.subRow = null; this.view.vigEdit = null;
     if (this.vigPick && (this.tab !== 3 || this.subSel[3] !== 4)) this.setVigPick(false);
-    if (this.wide) host.appendChild(el('div', 'ptitle', TABS[this.tab]));
+    const per = !!s.p.perPhoto && this.tab !== 6 && this.tab !== 4, who = s.onDxLayer() ? 'Foto ' + s.layerNum() : 'Base';
+    if (this.wide) host.appendChild(el('div', 'ptitle', TABS[this.tab] + (per ? ' · ' + who.toUpperCase() : '')));
+    if (per) host.appendChild(el('div', 'who', 'Ajustando: ' + who + ' · cámbiala en Capas'));
+    document.querySelectorAll('.tool[data-tab="6"]').forEach(b => b.classList.toggle('mag', !!s.p.perPhoto));
     [this.buildLooks, this.buildLight, this.buildColor, this.buildEffects, this.buildCrop, this.buildSubject, this.buildDouble, this.buildFx][this.tab].call(this);
     this.view.setAdjusters(this.adjList.slice(), Math.min(this.adjIdx[this.tab], Math.max(0, this.adjList.length - 1)));
     this.syncSliders();
@@ -630,11 +661,12 @@ class App {
   // Recorte ------------------------------------------------------------
   buildCrop() {
     const s = this.session, p = s.p;
+    if (s.canvas()) { this.buildCanvasCrop(); return; }
     const a = this.adj('Enderezar', -45, 45, () => p.straighten, v => { p.straighten = v; });
     this.slider(this.row(), 'Enderezar', -45, 45, () => p.straighten, v => { p.straighten = v; }, { adjIndex: a, render: false, onChange: () => this.view.draw(), onCommit: () => this.committed() });
     const r = this.row();
-    this.iconChip(r, 'portrait', !p.aspectLandscape, false, () => { p.aspectLandscape = 0; s.fitCrop(); this.committed(); this.buildPanel(); }, 'Vertical');
-    this.iconChip(r, 'landscape', !!p.aspectLandscape, false, () => { p.aspectLandscape = 1; s.fitCrop(); this.committed(); this.buildPanel(); }, 'Horizontal');
+    this.iconChip(r, 'portrait', !p.aspectLandscape, false, () => this.setAspect(p.aspect, false), 'Vertical');
+    this.iconChip(r, 'landscape', !!p.aspectLandscape, false, () => this.setAspect(p.aspect, true), 'Horizontal');
     this.chip(r, '90°', false, false, () => { p.rot90 = (p.rot90 + 1) & 3; s.fitCrop(); this.committed(); this.view.draw(); });
     this.iconChip(r, 'reset', false, false, () => {
       Object.assign(p, { rot90: 0, straighten: 0, aspect: 0, aspectLandscape: s.pw > s.ph ? 1 : 0, cropL: 0, cropT: 0, cropR: 1, cropB: 1 });
@@ -644,9 +676,38 @@ class App {
     ASPECT_NAMES.forEach((_, i) => {
       let n = (p.aspectLandscape ? ASPECT_NAMES_H : ASPECT_NAMES)[i];
       if (i === 1) n = 'Orig.'; else if (n.startsWith('Cine')) n = 'Cine';
-      this.chip(pr, n, p.aspect === i, true, () => { p.aspect = i; s.fitCrop(); this.committed(); this.buildPanel(); });
+      this.chip(pr, n, p.aspect === i, true, () => this.setAspect(i, !!p.aspectLandscape));
     });
     if (this.wide) this.note('Arrastra las esquinas o los lados del recuadro; arrastra adentro para moverlo.');
+  }
+
+  /** Cambia la proporción; al entrar o salir del lienzo 9:16 la vista se acomoda de nuevo (Android 2.8). */
+  async setAspect(idx, landscape) {
+    const s = this.session, p = s.p, was = s.canvas();
+    p.aspect = idx; p.aspectLandscape = landscape ? 1 : 0;
+    s.fitCrop();
+    if (s.canvas()) this.dxApply(await call('canvasFit', { params: s.text() }));
+    if (was !== s.canvas()) {
+      const m = this.view.mode; this.view.mode = -1; this.view.setMode(m); this.view.resetZoom();
+      this.toast(s.canvas() ? 'Lienzo 9:16: acomoda las fotos en Capas' : 'Recorte normal');
+    }
+    this.committed(); this.refreshMask(); this.view.draw(); this.buildPanel();
+  }
+
+  /** Recorte con el lienzo 9:16: solo la proporción (las fotos se acomodan en Capas). */
+  buildCanvasCrop() {
+    const p = this.session.p;
+    const r = this.row();
+    const port = this.iconChip(r, 'portrait', true, false, () => { }, 'Vertical'); port.disabled = true;
+    this.iconChip(r, 'landscape', false, false, () => this.setAspect(p.aspect, true), 'Horizontal');
+    this.chip(r, 'Acomodar en Capas', false, false, () => this.selectTab(6));
+    const pr = this.rowFit();
+    ASPECT_NAMES.forEach((_, i) => {
+      let n = ASPECT_NAMES[i];
+      if (i === 1) n = 'Orig.'; else if (n.startsWith('Cine')) n = 'Cine';
+      this.chip(pr, n, p.aspect === i, true, () => this.setAspect(i, false));
+    });
+    this.note('Lienzo 9:16 con fondo negro: la base y las fotos encima se acomodan libres en Capas. Se guarda a 2160 × 3840.');
   }
 
   // Sujeto y fondo ---------------------------------------------------
@@ -656,7 +717,7 @@ class App {
       const r = this.row();
       this.chip(r, this.detecting ? 'Buscando al músico…' : (this.tapWaiting ? (this.wide ? '✓ Haz clic en el músico' : '✓ Toca al músico') : (this.wide ? 'Señalar al músico' : 'Tocar al músico')), true, false, () => this.detect(null));
       this.chip(r, 'Pintarlo a mano', false, false, async () => {
-        await call('newSubject'); s.hasSubject = true;
+        await call('newSubject', { params: s.text() }); s.hasSubject = true; if (!s.onDxLayer()) s.baseHasSubject = true;
         v.brushTool = true; v.brushAdd = true; this.endTapWait(); this.refreshMask(); this.buildPanel();
       });
       if (this.wide) this.note('La IA recorta al músico con todo e instrumento, en tu equipo y sin internet. Puede tardar unos segundos.');
@@ -689,19 +750,20 @@ class App {
       this.slider(rb, 'Opacidad', 5, 100, () => v.brushOpacity, val => { v.brushOpacity = val; }, { half: true, render: false, def: 100 });
     }
     const r3 = this.row();
-    this.chip(r3, 'Invertir', false, false, async () => { await call('invertSubject'); this.refreshMask(); this.committed(); });
+    this.chip(r3, 'Invertir', false, false, async () => { await call('invertSubject', { params: s.text() }); this.refreshMask(); this.committed(); });
     this.chip(r3, this.detecting ? 'Buscando…' : (this.tapWaiting ? (this.wide ? '✓ Haz clic en el músico' : '✓ Toca al músico') : (this.wide ? 'Señalar al músico' : 'Tocar al músico')), this.tapWaiting, false,
       () => { if (this.tapWaiting) { this.endTapWait(); this.buildPanel(); } else this.detect(null); });
     if (this.wide) this.note(v.brushTool ? 'Pinta sobre la foto; la rueda acerca. Toca otra vez el pincel para dejar de pintar.' : 'Elige Sujeto o Fondo y mueve sus ajustes.');
   }
 
-  detect(then) {
+  /** Espera un toque sobre el músico; forBase = el sujeto de la base (para «Dentro del sujeto» en Capas). */
+  detect(then, forBase = false) {
     if (this.detecting) return;
-    this.tapThen = then; this.tapWaiting = true;
+    this.tapThen = then; this.tapWaiting = true; this.tapForBase = forBase;
     if (this.fxPick) this.setFxPick(0);
     if (this.vigPick) this.setVigPick(false);
     this.view.tapAnyMode = true;
-    this.view.pointPick = { get: () => null, set: (nx, ny, commit) => { if (!commit || !this.tapWaiting) return; const src = this.tapToSource(nx, ny); this.runTapDetect(src[0], src[1]); } };
+    this.view.pointPick = { get: () => null, set: (nx, ny, commit) => { if (!commit || !this.tapWaiting) return; const src = this.tapToOwner(nx, ny, this.tapForBase); this.runTapDetect(src[0], src[1], this.tapForBase); } };
     this.toast(this.wide ? 'Haz clic sobre el músico en la foto' : 'Toca al músico en la foto');
     if (this.tab === 5) this.buildPanel();
     this.view.draw();
@@ -713,15 +775,26 @@ class App {
     this.view.draw();
   }
 
+  /** Un toque (0..1 de lo que se ve) → 0..1 del espacio de mezcla (la foto base, o el lienzo 9:16). */
   tapToSource(nx, ny) {
-    if (this.view.mode !== MODE_FRAME) return [nx, ny];
-    const s = this.session, [fw, fh] = s.frameSize(), m = s.frameMatrix();
+    const s = this.session, [sw, sh] = s.spaceSize();
+    if (this.view.mode !== MODE_FRAME || s.canvas()) return [nx, ny];
+    const [fw, fh] = s.frameSize(), m = s.frameMatrix();
     const d = m[0] * m[3] - m[1] * m[2], fx = nx * fw - m[4], fy = ny * fh - m[5];
     const sx = (m[3] * fx - m[2] * fy) / d, sy = (-m[1] * fx + m[0] * fy) / d;
-    return [clamp(sx / s.pw, 0, 1), clamp(sy / s.ph, 0, 1)];
+    return [clamp(sx / sw, 0, 1), clamp(sy / sh, 0, 1)];
   }
 
-  async runTapDetect(tx, ty) {
+  /** Un toque → 0..1 de la foto que se ajusta (o de la base), para la IA del sujeto (contentToOwnerNorm en Android). */
+  tapToOwner(nx, ny, forBase) {
+    const s = this.session, [sw, sh] = s.spaceSize(), q = this.tapToSource(nx, ny);
+    const onDx = !forBase && s.onDxLayer();
+    const m = onDx ? s.ownerToSpace() : s.baseToSpace(), [ow, oh] = onDx ? s.dxDims() : [s.pw, s.ph];
+    const o = ap(inv(m), q[0] * sw, q[1] * sh);
+    return [clamp(o[0] / ow, 0, 1), clamp(o[1] / oh, 0, 1)];
+  }
+
+  async runTapDetect(tx, ty, forBase) {
     const then = this.tapThen, s = this.session;
     this.endTapWait();
     this.detecting = true;
@@ -729,12 +802,13 @@ class App {
     this.toast('Buscando al músico…');
     this.busyNote('Buscando al músico… La primera vez baja la IA (6 MB) y puede tardar unos segundos.');
     let r;
-    try { r = await call('detectTap', { tx, ty }); } catch (e) { r = { ok: false, why: e.message }; }
+    try { r = await call('detectTap', { tx, ty, forBase: !!forBase, params: s.text() }); } catch (e) { r = { ok: false, why: e.message }; }
     this.busyNote(null);
     this.detecting = false;
     if (s !== this.session) return;
-    if (!r.ok) { this.toast('No pude seleccionarlo (' + r.why + '). Toca otra vez sobre el músico'); this.detect(then); return; }
-    s.hasSubject = true;
+    if (!r.ok) { this.toast('No pude seleccionarlo (' + r.why + '). Toca otra vez sobre el músico'); this.detect(then, forBase); return; }
+    if (forBase || !s.onDxLayer()) s.baseHasSubject = true;
+    if (!forBase || !s.onDxLayer()) s.hasSubject = true;
     this.toast('Músico seleccionado');
     this.view.showMask = true;
     this.refreshMask(); this.committed();
@@ -751,7 +825,7 @@ class App {
       get: () => {
         const p = s.p;
         if (this.fxPick === 1) return [p.flareX, p.flareY];
-        const m = s.frameMatrix(), [fw, fh] = s.frameSize(), sx = p.motionCx * s.pw, sy = p.motionCy * s.ph;
+        const m = s.frameMatrix(), [fw, fh] = s.frameSize(), [sw, sh] = s.spaceSize(), sx = p.motionCx * sw, sy = p.motionCy * sh;
         return [(m[0] * sx + m[2] * sy + m[4]) / fw, (m[1] * sx + m[3] * sy + m[5]) / fh];
       },
       set: (nx, ny, commit) => {
@@ -814,14 +888,31 @@ class App {
     }, 'Quitar FX');
   }
 
-  // Doble exposición (hasta 4 fotos encima de la base, como Android 2.7) -------------
+  // Capas (como Android 2.8): la base y hasta 4 fotos encima; Ajustes por foto; en el lienzo 9:16 también se acomoda la base -------------
 
   dxApply(st) {
     const s = this.session; if (!s || !st) return;
     s.p = parse(st.params); s.dxOrder = st.order; s.dxCount = st.count;
+    if (st.srcs) s.dxSrcs = st.srcs;
+    if (st.dims) s.dims = st.dims;
   }
 
   async refreshDx() { const s = this.session; if (!s) return; this.dxApply(await call('dxInfo', { params: s.text() })); }
+
+  /** ¿Hay sujeto en la foto que se ajusta y en la base? */
+  async refreshSubjects() {
+    const s = this.session; if (!s) return;
+    s.hasSubject = await call('hasSubject', { params: s.text() });
+    s.baseHasSubject = await call('hasSubject', { params: s.text(), ofBase: true });
+  }
+
+  /** Cambio de capa o de Ajustes por foto: los ajustes de arriba pasan a ser los de la foto elegida. */
+  async layerChanged(st) {
+    this.dxApply(st); this.view.dxTool = DX_MOVE;
+    await this.refreshSubjects();
+    this.view.maskCanvas = null; this.refreshMask();
+    this.committed(); this.buildPanel();
+  }
 
   thumb(src, label, on, fn, cls) {
     const b = el('button', 'dxThumb' + (on ? ' on' : '') + (cls ? ' ' + cls : '')); b.type = 'button';
@@ -836,28 +927,51 @@ class App {
 
   buildDouble() {
     const s = this.session, p = s.p, v = this.view;
-    if (!p.dxOn || !s.dxCount) {
-      const r = this.row();
-      this.chip(r, '＋ Elegir segunda foto', true, false, () => this.pickDx(true));
-      if (this.wide) this.note('Pon hasta 4 fotos encima: muévelas, escálalas y gíralas; borra o recupera partes con el pincel.');
-      return;
-    }
+    const canvas = s.canvas(), hasDx = s.hasDx();
+    // Ajustes por foto: encendido, los botones ajustan solo la foto elegida; apagado, ajustan todas
+    const sw = this.row();
+    this.chip(sw, p.perPhoto ? '● Ajustes por foto: encendido' : '○ Ajustes por foto: apagado', !!p.perPhoto, true, async () => {
+      const on = !p.perPhoto;
+      await this.layerChanged(await call('setPerPhoto', { params: s.text(), on }));
+      this.toast(on ? 'Los ajustes van solo a la foto elegida' : 'Los ajustes van a todas las fotos');
+    });
     // capas: la base y las fotos encima, de abajo hacia arriba; la elegida es la que se edita
+    const baseSel = !p.layerSel || !hasDx;
     const lr = this.row('layers');
-    lr.appendChild(this.thumb(0, 'Base', false, null, 'base'));
-    const order = s.dxOrder || [-1], srcs = s.dxSrcs || [];
+    lr.appendChild(this.thumb(0, 'Base', baseSel && (canvas || !!p.perPhoto), async () => {
+      await this.layerChanged(await call('selectLayer', { params: s.text(), idx: -2 }));
+    }, 'base'));
+    const order = hasDx ? (s.dxOrder || [-1]) : [], srcs = s.dxSrcs || [];
     order.forEach((idx, i) => {
       const src = idx < 0 ? srcs[0] : srcs[idx + 1];
-      lr.appendChild(this.thumb(src, 'Foto ' + (i + 2), idx < 0, idx < 0 ? null : async () => {
-        this.dxApply(await call('selectDx', { params: s.text(), k: idx })); v.dxTool = DX_MOVE; this.committed(); this.buildPanelDx();
+      lr.appendChild(this.thumb(src, 'Foto ' + (i + 2), idx < 0 && !baseSel, async () => {
+        await this.layerChanged(await call('selectLayer', { params: s.text(), idx }));
       }));
     });
-    if (s.dxCount < 4) { const a = el('button', 'dxThumb add', '+\nFoto'); a.type = 'button'; a.addEventListener('click', () => this.pickDx(true)); lr.appendChild(a); }
-    if (order.length > 1) {
-      this.chip(lr, '↓', false, false, async () => { const st = await call('moveDx', { params: s.text(), dir: -1 }); if (st.params !== s.text()) { this.dxApply(st); this.committed(); this.buildPanelDx(); } });
-      this.chip(lr, '↑', false, false, async () => { const st = await call('moveDx', { params: s.text(), dir: 1 }); if (st.params !== s.text()) { this.dxApply(st); this.committed(); this.buildPanelDx(); } });
+    if (s.dxCount < MAX_DX) { const a = el('button', 'dxThumb add', '+\nFoto'); a.type = 'button'; a.addEventListener('click', () => this.pickDx(true)); lr.appendChild(a); }
+    if (!baseSel) {
+      if (order.length > 1) {
+        this.chip(lr, '↓', false, false, async () => { const st = await call('moveDx', { params: s.text(), dir: -1 }); if (st.params !== s.text()) { this.dxApply(st); this.committed(); this.buildPanel(); } });
+        this.chip(lr, '↑', false, false, async () => { const st = await call('moveDx', { params: s.text(), dir: 1 }); if (st.params !== s.text()) { this.dxApply(st); this.committed(); this.buildPanel(); } });
+      }
+      this.chip(lr, '✕', false, false, async () => { await this.layerChanged(await call('removeDx', { params: s.text() })); });
     }
-    this.chip(lr, '✕', false, false, async () => { this.dxApply(await call('removeDx', { params: s.text() })); this.committed(); this.buildPanelDx(); });
+    if (p.perPhoto) this.panelEl.appendChild(el('div', 'who', 'Ajustando: ' + (baseSel ? 'Base' : 'Foto ' + s.layerNum()) + ' · Looks, Luz, Color, Efectos, Sujeto y FX'));
+    if (baseSel) {
+      if (canvas) {
+        const r = this.row();
+        const fit = fill => async () => { this.dxApply(await call('fitBase', { params: s.text(), fill })); this.committed(); this.buildPanel(); };
+        this.chip(r, 'Llenar', false, false, fit(true));
+        this.chip(r, 'Ajustar', false, false, fit(false));
+        this.chip(r, 'Girar 90°', false, false, () => { const q = s.p; let a = Math.round(q.cvAngle / 90) * 90 + 90; if (a >= 360) a -= 360; q.cvAngle = a; this.committed(); this.view.draw(); });
+        this.note(this.wide ? 'Arrastra la base para moverla; las esquinas cambian su tamaño. El fondo es negro.'
+          : 'Arrastra la base para moverla; las esquinas o dos dedos cambian su tamaño y giro. El fondo es negro.');
+      } else {
+        this.note(hasDx ? 'La base sigue el recorte. Elige una foto de arriba para acomodarla.'
+          : 'Toca + Foto para agregar fotos encima (doble exposición). En 9:16 vertical también acomodas la base.');
+      }
+      return;
+    }
     const a = this.adj('Opacidad', 0, 100, () => p.dxOpacity, val => { p.dxOpacity = val; });
     this.adjIdx[6] = 0;
     this.slider(this.row(), 'Opacidad', 0, 100, () => p.dxOpacity, val => { p.dxOpacity = val; }, { adjIndex: a, def: 70 });
@@ -867,7 +981,7 @@ class App {
     this.iconChip(r2, 'brushSub', v.dxTool === DX_ERASE, false, () => { v.dxTool = DX_ERASE; this.buildPanel(); }, 'Borrar');
     this.iconChip(r2, 'person', !!p.dxInside, false, () => {
       p.dxInside = p.dxInside ? 0 : 1;
-      if (p.dxInside && !s.hasSubject) this.detect(null); else this.committed();
+      if (p.dxInside && !s.baseHasSubject) this.detect(null, true); else this.committed();
       this.buildPanel();
     }, 'Dentro del sujeto');
     const r3 = this.row();
@@ -881,14 +995,14 @@ class App {
       const fr = this.rowFit();
       for (let i = row * 4; i < row * 4 + 4; i++) this.chip(fr, BLEND_NAMES[i], p.dxBlend === i, true, () => { p.dxBlend = i; this.committed(); this.buildPanel(); });
     }
-    if (this.wide) this.note(v.dxTool === DX_MOVE ? 'Arrastra la foto elegida para moverla; con dos dedos (o los deslizadores) la escalas y la giras.' : 'Pinta sobre la foto para borrar o recuperar partes de la foto elegida.');
+    if (this.wide) this.note(v.dxTool === DX_MOVE ? 'Arrastra la foto elegida para moverla; las esquinas (o los deslizadores) cambian su tamaño y giro.' : 'Pinta sobre la foto para borrar o recuperar partes de la foto elegida.');
   }
 
-  /** Vuelve a armar Doble con la lista de fotos al día. */
-  async buildPanelDx() { const s = this.session; if (!s) return; s.dxSrcs = await call('dxSrcs'); if (this.tab === 6) this.buildPanel(); }
+  /** Vuelve a armar Capas. */
+  async buildPanelDx() { if (this.tab === 6) this.buildPanel(); }
 
   pickDx(add) {
-    if (add && this.session && this.session.dxCount >= 4) { this.toast('Ya tienes 4 fotos encima de la base'); return; }
+    if (add && this.session && this.session.dxCount >= MAX_DX) { this.toast('Ya tienes 4 fotos encima de la base'); return; }
     this.dxAdding = add; $('#editFile').click();
   }
 
@@ -896,9 +1010,7 @@ class App {
     const s = this.session;
     this.busyNote('Abriendo la foto…');
     try {
-      this.dxApply(await call('setDx', { blob: file, add: !!add }));
-      this.view.dxTool = DX_MOVE;
-      this.committed(); await this.buildPanelDx();
+      await this.layerChanged(await call('setDx', { blob: file, add: !!add, params: s.text() }));
     } catch (e) { this.toast('No pude abrir esa foto.'); }
     this.busyNote(null);
   }

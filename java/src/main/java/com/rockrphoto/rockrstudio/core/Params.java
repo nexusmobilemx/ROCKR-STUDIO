@@ -67,10 +67,13 @@ public final class Params {
         public boolean inside;
         public float cx = 0.5f, cy = 0.5f, scale = 1f, angle;
         public int z;
+        /** Ajustes propios de esta foto (Capas con "Ajustes por foto"); null = sin ajustes. */
+        public Params adj;
         public Dx copy() {
             Dx d = new Dx();
             d.on = on; d.blend = blend; d.opacity = opacity; d.inside = inside;
             d.cx = cx; d.cy = cy; d.scale = scale; d.angle = angle; d.z = z;
+            d.adj = adj == null ? null : adj.copy();
             return d;
         }
     }
@@ -80,6 +83,7 @@ public final class Params {
         Dx d = new Dx();
         d.on = dxOn; d.blend = dxBlend; d.opacity = dxOpacity; d.inside = dxInside;
         d.cx = dxCx; d.cy = dxCy; d.scale = dxScale; d.angle = dxAngle; d.z = dxZ;
+        d.adj = adjDx;
         return d;
     }
 
@@ -87,6 +91,78 @@ public final class Params {
     public void setPrimaryDx(Dx d) {
         dxOn = d.on; dxBlend = d.blend; dxOpacity = d.opacity; dxInside = d.inside;
         dxCx = d.cx; dxCy = d.cy; dxScale = d.scale; dxAngle = d.angle; dxZ = d.z;
+        adjDx = d.adj;
+    }
+
+    // Lienzo 9:16 (recorte 9:16 vertical): la base se acomoda libre sobre un fondo negro
+    public float cvCx = 0.5f, cvCy = 0.5f;   // centro de la base en el lienzo (0..1)
+    public float cvScale = -1;               // ancho de la base / ancho del lienzo (-1 = aún sin acomodar)
+    public float cvAngle = 0;                // grados
+
+    // Capas: "Ajustes por foto"
+    public boolean perPhoto = false;
+    public int layerSel = 0;                 // 0 la base, 1 la capa de doble exposición que se edita
+    /** Ajustes guardados de cada destino. El destino activo vive en los campos de arriba (looks, luz, color...). */
+    public Params adjGlobal, adjBase, adjDx;
+
+    public static final int T_GLOBAL = 0, T_BASE = 1, T_DX = 2;
+
+    /** A quién le llegan ahora los botones de ajuste. */
+    public int target() { return perPhoto ? (layerSel == 1 && dxOn ? T_DX : T_BASE) : T_GLOBAL; }
+
+    public Params slot(int t) { return t == T_GLOBAL ? adjGlobal : (t == T_BASE ? adjBase : adjDx); }
+
+    public void setSlot(int t, Params v) {
+        if (t == T_GLOBAL) adjGlobal = v; else if (t == T_BASE) adjBase = v; else adjDx = v;
+    }
+
+    /** Guarda los ajustes de arriba en el lugar del destino activo. */
+    public void flushTarget() {
+        Params s = new Params();
+        s.copyAdjFrom(this);
+        setSlot(target(), s.isNeutralAdj() ? null : s);
+    }
+
+    /** Pone arriba los ajustes guardados del destino activo. */
+    public void loadTarget() {
+        Params s = slot(target());
+        copyAdjFrom(s != null ? s : NEUTRAL);
+    }
+
+    /** Los ajustes de un destino (los de arriba si es el activo; null = sin ajustes). */
+    public Params adjFor(int t) {
+        if (t == target()) return isNeutralAdj() ? null : this;
+        Params s = slot(t);
+        return s == null || s.isNeutralAdj() ? null : s;
+    }
+
+    private static final Params NEUTRAL = new Params();
+    private static final java.util.HashSet<String> NOT_ADJ = new java.util.HashSet<>(java.util.Arrays.asList(
+        "rot90", "straighten", "aspect", "aspectLandscape", "cropL", "cropT", "cropR", "cropB",
+        "dxOn", "dxBlend", "dxOpacity", "dxInside", "dxCx", "dxCy", "dxScale", "dxAngle", "dxZ", "dxMore",
+        "cvCx", "cvCy", "cvScale", "cvAngle", "perPhoto", "layerSel", "adjGlobal", "adjBase", "adjDx",
+        "T_GLOBAL", "T_BASE", "T_DX", "NEUTRAL", "NOT_ADJ", "ADJ_FIELDS", "subject", "background"));
+    /** Copia solo los ajustes (looks, luz, color, efectos, sujeto, FX), no el recorte ni las capas. */
+    public void copyAdjFrom(Params o) {
+        ParamsAdj.copy(this, o);   // web: sin reflexión
+        subject.copyFrom(o.subject); background.copyFrom(o.background);
+    }
+
+    /** Firma de los ajustes (para cachés). */
+    public String adjKey() {
+        StringBuilder b = new StringBuilder();
+        ParamsAdj.key(this, b);   // web: sin reflexión
+        Local[] ls = {subject, background};
+        for (Local l : ls) b.append(l.exposure).append(',').append(l.contrast).append(',').append(l.saturation).append(',')
+            .append(l.temperature).append(',').append(l.blur).append(';');
+        return b.toString();
+    }
+
+    private static String neutralKey;
+
+    public boolean isNeutralAdj() {
+        if (neutralKey == null) neutralKey = new Params().adjKey();
+        return adjKey().equals(neutralKey);
     }
 
     // FX de concierto
@@ -136,7 +212,7 @@ public final class Params {
             return exposure == 0 && contrast == 0 && saturation == 0 && temperature == 0 && blur == 0;
         }
 
-        void copyFrom(Local o) {
+        public void copyFrom(Local o) {
             exposure = o.exposure; contrast = o.contrast; saturation = o.saturation;
             temperature = o.temperature; blur = o.blur;
         }
@@ -161,6 +237,11 @@ public final class Params {
         p.dxCx = dxCx; p.dxCy = dxCy; p.dxScale = dxScale; p.dxAngle = dxAngle; p.dxZ = dxZ;
         for (Dx d : dxMore) p.dxMore.add(d.copy());
         p.copyFxFrom(this);
+        p.cvCx = cvCx; p.cvCy = cvCy; p.cvScale = cvScale; p.cvAngle = cvAngle;
+        p.perPhoto = perPhoto; p.layerSel = layerSel;
+        p.adjGlobal = adjGlobal == null ? null : adjGlobal.copy();
+        p.adjBase = adjBase == null ? null : adjBase.copy();
+        p.adjDx = adjDx == null ? null : adjDx.copy();
         return p;
     }
 

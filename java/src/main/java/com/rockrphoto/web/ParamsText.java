@@ -76,6 +76,15 @@ final class ParamsText {
             case "dxAngle": p.dxAngle = Float.parseFloat(v); break;
             case "dxZ": p.dxZ = Integer.parseInt(v); break;
             case "dxMore": more(p, v); break;
+            case "cvCx": p.cvCx = Float.parseFloat(v); break;
+            case "cvCy": p.cvCy = Float.parseFloat(v); break;
+            case "cvScale": p.cvScale = Float.parseFloat(v); break;
+            case "cvAngle": p.cvAngle = Float.parseFloat(v); break;
+            case "perPhoto": p.perPhoto = "1".equals(v) || "true".equals(v); break;
+            case "layerSel": p.layerSel = Integer.parseInt(v); break;
+            case "adjGlobal": p.adjGlobal = dec(v); break;
+            case "adjBase": p.adjBase = dec(v); break;
+            case "adjDx": p.adjDx = dec(v); break;
             case "glow": p.glow = Float.parseFloat(v); break;
             case "glowSize": p.glowSize = Float.parseFloat(v); break;
             case "halation": p.halation = Float.parseFloat(v); break;
@@ -176,10 +185,20 @@ final class ParamsText {
                 Params.Dx d = p.dxMore.get(i);
                 if (i > 0) b.append('|');
                 b.append(d.on ? 1 : 0).append(',').append(d.blend).append(',').append(d.opacity).append(',').append(d.inside ? 1 : 0)
-                    .append(',').append(d.cx).append(',').append(d.cy).append(',').append(d.scale).append(',').append(d.angle).append(',').append(d.z);
+                    .append(',').append(d.cx).append(',').append(d.cy).append(',').append(d.scale).append(',').append(d.angle).append(',').append(d.z)
+                    .append(',').append(enc(d.adj));
             }
             b.append(';');
         }
+        b.append("cvCx=").append(p.cvCx).append(';');
+        b.append("cvCy=").append(p.cvCy).append(';');
+        b.append("cvScale=").append(p.cvScale).append(';');
+        b.append("cvAngle=").append(p.cvAngle).append(';');
+        b.append("perPhoto=").append(p.perPhoto ? 1 : 0).append(';');
+        b.append("layerSel=").append(p.layerSel).append(';');
+        if (p.adjGlobal != null) b.append("adjGlobal=").append(enc(p.adjGlobal)).append(';');
+        if (p.adjBase != null) b.append("adjBase=").append(enc(p.adjBase)).append(';');
+        if (p.adjDx != null) b.append("adjDx=").append(enc(p.adjDx)).append(';');
         b.append("glow=").append(p.glow).append(';');
         b.append("glowSize=").append(p.glowSize).append(';');
         b.append("halation=").append(p.halation).append(';');
@@ -221,18 +240,29 @@ final class ParamsText {
         int i = 0, n = v.length();
         while (i < n) {
             int e = v.indexOf('|', i); if (e < 0) e = n;
-            String[] f = new String[9]; int k = 0, st = i;
-            for (int j = i; j <= e && k < 9; j++) if (j == e || v.charAt(j) == ',') { f[k++] = v.substring(st, j); st = j + 1; }
-            if (k == 9) {
+            String[] f = new String[10]; int k = 0, st = i;
+            for (int j = i; j <= e && k < 10; j++) if (j == e || v.charAt(j) == ',') { f[k++] = v.substring(st, j); st = j + 1; }
+            if (k >= 9) {
                 try {
                     Params.Dx d = new Params.Dx();
                     d.on = "1".equals(f[0]); d.blend = Integer.parseInt(f[1]); d.opacity = Float.parseFloat(f[2]); d.inside = "1".equals(f[3]);
                     d.cx = Float.parseFloat(f[4]); d.cy = Float.parseFloat(f[5]); d.scale = Float.parseFloat(f[6]); d.angle = Float.parseFloat(f[7]);
                     d.z = Integer.parseInt(f[8]);
+                    if (k == 10) d.adj = dec(f[9]);
                     p.dxMore.add(d);
                 } catch (RuntimeException ignored) { }
             }
             i = e + 1;
         }
+    }
+
+    /** Ajustes anidados (de una foto) dentro del texto: ';' → '~' y '=' → '^'. Vacío = sin ajustes. */
+    static String enc(Params a) { return a == null ? "" : text(a).replace(';', '~').replace('=', '^'); }
+
+    static Params dec(String v) {
+        if (v == null || v.isEmpty()) return null;
+        Params a = new Params();
+        apply(a, v.replace('~', ';').replace('^', '='));
+        return a;
     }
 }
