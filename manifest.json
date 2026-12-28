@@ -1,0 +1,17 @@
+{
+  "name": "Rockr Studio by @rockrphoto",
+  "short_name": "Rockr Studio",
+  "description": "Edición cinemática para tus fotos de concierto: looks, luz, color, efectos, recorte, sujeto con IA, doble exposición, FX y carrusel.",
+  "lang": "es",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#050807",
+  "theme_color": "#050807",
+  "icons": [
+    { "src": "img/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "img/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "img/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
