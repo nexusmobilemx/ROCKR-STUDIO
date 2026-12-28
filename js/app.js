@@ -130,6 +130,7 @@ class App {
   // ---------------------------------------------------------------- inicio
 
   bindHome() {
+    document.querySelectorAll('.verNum').forEach(e => { e.textContent = VERSION; });
     document.querySelectorAll('#modeSeg button').forEach((b, i) => b.addEventListener('click', () => this.setHomeMode(i)));
     const pick = $('#homeFile');
     pick.addEventListener('change', () => { const f = [...pick.files]; pick.value = ''; this.filesChosen(f); });

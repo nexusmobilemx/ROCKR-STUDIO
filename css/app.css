@@ -23,6 +23,9 @@ svg { display: block; }
 .brand .ig { width: 26px; height: 26px; color: var(--mag2); }
 .brand .logo { height: 34px; width: auto; }
 .brand.small .logo { height: 24px; }
+.verTag { margin: -8px 0 0; text-align: center; color: var(--muted); font-size: 13px; letter-spacing: .04em; }
+.verTag b { color: var(--green, #7cff00); font-weight: 700; }
+.verMini { color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: .04em; border: 1px solid #203328; border-radius: 999px; padding: 2px 7px; white-space: nowrap; }
 .homeBody { flex: 1; width: 100%; max-width: 520px; margin: 0 auto; padding: 10px 18px calc(24px + var(--safeB)); display: flex; flex-direction: column; gap: 16px; }
 .title { margin: 8px 0 0; text-align: center; font-size: 34px; font-weight: 900; letter-spacing: .06em; }
 .title span { color: var(--green); }
@@ -182,3 +185,4 @@ body.wide .cWork { flex-direction: row; }
 
 /* en pantallas grandes con el acomodo del celular: controles centrados */
 @media (min-width: 900px) { body:not(.wide) .sheet .panel { max-width: 760px; margin: 0 auto; } body:not(.wide) .rail { justify-content: center; } }
+@media (max-width: 360px) { .verMini { display: none; } }
